@@ -1,6 +1,9 @@
 import os, re, shutil
 
-PROGUARD_RULES = """# Keep Flutter engine & plugins
+PROGUARD_RULES = """# Seal / YTDLnis proven rules (avoid obfuscation issues with reflection/JNI)
+-dontobfuscate
+
+# Keep Flutter engine & plugins
 -keep class io.flutter.app.** { *; }
 -keep class io.flutter.plugin.** { *; }
 -keep class io.flutter.util.** { *; }
@@ -8,15 +11,18 @@ PROGUARD_RULES = """# Keep Flutter engine & plugins
 -keep class io.flutter.** { *; }
 -keep class io.flutter.plugins.** { *; }
 
-# Keep MediaDrop native bridge
+# Keep MediaDrop native bridge & Instagram extractor
 -keep class com.darkmodestudio.mediadrop.** { *; }
 
-# Keep youtubedl-android and FFmpeg JNI wrappers
--keep class com.yausername.youtubedl_android.** { *; }
--keep class com.yausername.ffmpeg.** { *; }
--keep class com.yausername.youtubedl_common.** { *; }
+# Critical for JunkFood02/youtubedl-android initialization & zip extraction
+-keep class com.yausername.** { *; }
+-keep class org.apache.commons.compress.archivers.zip.** { *; }
 -dontwarn com.yausername.**
 -dontwarn org.apache.commons.**
+
+# OkHttp / Okio for Instagram extractor
+-dontwarn okhttp3.**
+-dontwarn okio.**
 
 # Flutter deferred PlayCore references (unused in APK builds)
 -dontwarn com.google.android.play.core.**
@@ -65,13 +71,15 @@ def patch_gradle():
 
     deps = (
         '\n\ndependencies {\n'
-        '    implementation("io.github.junkfood02.youtubedl-android:library:0.16.0")\n'
-        '    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.16.0")\n'
+        '    implementation("io.github.junkfood02.youtubedl-android:library:0.17.3")\n'
+        '    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.17.3")\n'
+        '    implementation("com.squareup.okhttp3:okhttp:4.12.0")\n'
         '}\n'
         if is_kts
         else '\n\ndependencies {\n'
-        '    implementation "io.github.junkfood02.youtubedl-android:library:0.16.0"\n'
-        '    implementation "io.github.junkfood02.youtubedl-android:ffmpeg:0.16.0"\n'
+        '    implementation "io.github.junkfood02.youtubedl-android:library:0.17.3"\n'
+        '    implementation "io.github.junkfood02.youtubedl-android:ffmpeg:0.17.3"\n'
+        '    implementation "com.squareup.okhttp3:okhttp:4.12.0"\n'
         '}\n'
     )
     if "youtubedl-android" not in text:
@@ -91,6 +99,7 @@ def overlay():
     os.makedirs("android/app/src/main/res/mipmap-anydpi-v26", exist_ok=True)
     os.makedirs("android/app/src/main/res/values", exist_ok=True)
     shutil.copy("android_custom/MainActivity.kt", "android/app/src/main/kotlin/com/darkmodestudio/mediadrop/MainActivity.kt")
+    shutil.copy("android_custom/InstagramExtractor.kt", "android/app/src/main/kotlin/com/darkmodestudio/mediadrop/InstagramExtractor.kt")
     shutil.copy("android_custom/AndroidManifest.xml", "android/app/src/main/AndroidManifest.xml")
     shutil.copy("android_custom/file_paths.xml", "android/app/src/main/res/xml/file_paths.xml")
     shutil.copy("android_custom/ic_launcher_foreground.xml", "android/app/src/main/res/drawable/ic_launcher_foreground.xml")

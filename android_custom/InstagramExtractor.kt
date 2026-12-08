@@ -1,0 +1,369 @@
+package com.darkmodestudio.mediadrop
+
+import okhttp3.FormBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+data class InstagramMediaItem(
+    val url: String,
+    val isVideo: Boolean,
+    val thumbUrl: String
+)
+
+data class InstagramPostResult(
+    val shortcode: String,
+    val title: String,
+    val uploader: String,
+    val thumbnail: String,
+    val items: List<InstagramMediaItem>
+)
+
+/**
+ * Multi-strategy Instagram photo, carousel, and reel extractor modeled after
+ * imputnet/cobalt's Instagram service (HTML embed -> Web GraphQL -> Mobile oEmbed/Info).
+ */
+object InstagramExtractor {
+    private const val CHROME_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    private const val MOBILE_UA =
+        "Instagram 275.0.0.27.98 Android (33/13; 280dpi; 720x1423; Xiaomi; Redmi 7; onclite; qcom; en_US; 458229237)"
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    private val noRedirectClient = client.newBuilder()
+        .followRedirects(false)
+        .build()
+
+    fun isInstagramUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("instagram.com") || lower.contains("instagr.am")
+    }
+
+    fun extractShortcode(rawUrl: String): String? {
+        var resolved = rawUrl.trim()
+        val shareMatch = Regex("""instagram\.com/share/([A-Za-z0-9_-]+)""").find(resolved)
+        if (shareMatch != null) {
+            val shareId = shareMatch.groupValues[1]
+            resolved = resolveShareRedirect("https://www.instagram.com/share/$shareId/") ?: resolved
+        }
+        val match = Regex("""instagram\.com/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)""").find(resolved)
+        return match?.groupValues?.getOrNull(1)
+    }
+
+    private fun resolveShareRedirect(shareUrl: String): String? = runCatching {
+        val req = Request.Builder()
+            .url(shareUrl)
+            .header("User-Agent", "curl/7.88.1")
+            .build()
+        noRedirectClient.newCall(req).execute().use { resp ->
+            resp.header("Location")
+        }
+    }.getOrNull()
+
+    fun fetchPost(rawUrl: String): InstagramPostResult? {
+        val shortcode = extractShortcode(rawUrl) ?: return null
+        // Strategy 1: Embed Captioned HTML (Cobalt requestHTML)
+        fetchFromEmbed(shortcode)?.let { if (it.items.isNotEmpty()) return it }
+        // Strategy 2: Web GraphQL (Cobalt requestGQL)
+        fetchFromGraphQl(shortcode)?.let { if (it.items.isNotEmpty()) return it }
+        // Strategy 3: oEmbed + Mobile Media API (Cobalt getMediaId + requestMobileApi)
+        fetchFromMobileApi(shortcode)?.let { if (it.items.isNotEmpty()) return it }
+        return null
+    }
+
+    fun downloadToFile(mediaUrl: String, target: File) {
+        val req = Request.Builder()
+            .url(mediaUrl)
+            .header("User-Agent", CHROME_UA)
+            .header("Referer", "https://www.instagram.com/")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("HTTP ${resp.code} downloading Instagram media")
+            }
+            val body = resp.body ?: throw IllegalStateException("Empty response body")
+            target.outputStream().use { out ->
+                body.byteStream().use { input -> input.copyTo(out) }
+            }
+        }
+    }
+
+    private fun fetchFromEmbed(shortcode: String): InstagramPostResult? = runCatching {
+        val req = Request.Builder()
+            .url("https://www.instagram.com/p/$shortcode/embed/captioned/")
+            .header("User-Agent", CHROME_UA)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Sec-Fetch-Dest", "document")
+            .header("Sec-Fetch-Mode", "navigate")
+            .build()
+        val html = client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            resp.body?.string().orEmpty()
+        }
+        if (html.isBlank()) return@runCatching null
+
+        val initMatch = Regex(""""init",\[\],\[(.*?)\]\],""").find(html)
+        if (initMatch != null) {
+            val wrapperJson = runCatching { JSONObject(initMatch.groupValues[1]) }.getOrNull()
+            val contextStr = wrapperJson?.optString("contextJSON").orEmpty()
+            if (contextStr.isNotBlank()) {
+                val contextJson = runCatching { JSONObject(contextStr) }.getOrNull()
+                val gqlData = contextJson?.optJSONObject("gql_data")
+                val media = gqlData?.optJSONObject("shortcode_media")
+                    ?: gqlData?.optJSONObject("xdt_shortcode_media")
+                if (media != null) {
+                    parseGraphQlMedia(shortcode, media)?.let { return@runCatching it }
+                }
+            }
+        }
+
+        // Fallback: EmbeddedMediaImage or og:image in embed HTML
+        val imgMatches = Regex("""class="EmbeddedMediaImage"[^>]*src="([^"]+)"""").findAll(html).toList()
+        val decodedUrls = imgMatches.map { it.groupValues[1].replace("&amp;", "&") }.distinct()
+        if (decodedUrls.isNotEmpty()) {
+            return@runCatching InstagramPostResult(
+                shortcode = shortcode,
+                title = "Instagram_$shortcode",
+                uploader = "Instagram",
+                thumbnail = decodedUrls.first(),
+                items = decodedUrls.map { InstagramMediaItem(url = it, isVideo = false, thumbUrl = it) }
+            )
+        }
+        null
+    }.getOrNull()
+
+    private fun fetchFromGraphQl(shortcode: String): InstagramPostResult? = runCatching {
+        val pageReq = Request.Builder()
+            .url("https://www.instagram.com/p/$shortcode/")
+            .header("User-Agent", CHROME_UA)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .build()
+        val html = client.newCall(pageReq).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            resp.body?.string().orEmpty()
+        }
+        if (html.isBlank()) return@runCatching null
+
+        val lsd = extractEntryField(html, "LSD", "token") ?: "AVqbxe3J_YA"
+        val csrf = extractEntryField(html, "InstagramSecurityConfig", "csrf_token") ?: ""
+        val appId = extractEntryField(html, "DGWWebConfig", "appId") ?: "936619743392459"
+        val bloks = extractEntryField(html, "WebBloksVersioningID", "versioningID") ?: ""
+        val rev = extractEntryField(html, "InstagramWebPushInfo", "rollout_hash") ?: "1019933358"
+        val igDid = extractEntryField(html, "PolarisSiteData", "device_id")
+        val mid = extractEntryField(html, "PolarisSiteData", "machine_id")
+        val cookie = buildList {
+            if (csrf.isNotBlank()) add("csrftoken=$csrf")
+            if (!igDid.isNullOrBlank()) add("ig_did=$igDid")
+            if (!mid.isNullOrBlank()) add("mid=$mid")
+            add("ig_nrcb=1")
+        }.joinToString("; ")
+
+        val variables = JSONObject()
+            .put("shortcode", shortcode)
+            .put("fetch_tagged_user_count", JSONObject.NULL)
+            .put("hoisted_comment_id", JSONObject.NULL)
+            .put("hoisted_reply_id", JSONObject.NULL)
+            .toString()
+
+        val form = FormBody.Builder()
+            .add("__d", "www")
+            .add("__a", "1")
+            .add("__req", "b")
+            .add("__rev", rev)
+            .add("lsd", lsd)
+            .add("fb_api_caller_class", "RelayModern")
+            .add("fb_api_req_friendly_name", "PolarisPostActionLoadPostQueryQuery")
+            .add("variables", variables)
+            .add("server_timestamps", "true")
+            .add("doc_id", "8845758582119845")
+            .build()
+
+        val gqlReqBuilder = Request.Builder()
+            .url("https://www.instagram.com/graphql/query")
+            .post(form)
+            .header("User-Agent", CHROME_UA)
+            .header("Accept", "*/*")
+            .header("X-IG-App-ID", appId)
+            .header("X-FB-LSD", lsd)
+            .header("X-CSRFToken", csrf)
+            .header("X-ASBD-ID", "129477")
+            .header("X-FB-Friendly-Name", "PolarisPostActionLoadPostQueryQuery")
+            .header("Cookie", cookie)
+        if (bloks.isNotBlank()) gqlReqBuilder.header("X-Bloks-Version-Id", bloks)
+
+        val bodyStr = client.newCall(gqlReqBuilder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            resp.body?.string().orEmpty()
+        }
+        val json = JSONObject(bodyStr)
+        val data = json.optJSONObject("data") ?: return@runCatching null
+        val media = data.optJSONObject("xdt_shortcode_media")
+            ?: data.optJSONObject("shortcode_media")
+            ?: return@runCatching null
+        parseGraphQlMedia(shortcode, media)
+    }.getOrNull()
+
+    private fun fetchFromMobileApi(shortcode: String): InstagramPostResult? = runCatching {
+        val encoded = URLEncoder.encode("https://www.instagram.com/p/$shortcode/", "UTF-8")
+        val oembedReq = Request.Builder()
+            .url("https://i.instagram.com/api/v1/oembed/?url=$encoded")
+            .header("User-Agent", MOBILE_UA)
+            .header("X-IG-App-Locale", "en_US")
+            .build()
+        val oembedBody = client.newCall(oembedReq).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            resp.body?.string().orEmpty()
+        }
+        val oembedJson = JSONObject(oembedBody)
+        val mediaId = oembedJson.optString("media_id").ifBlank { return@runCatching null }
+
+        val infoReq = Request.Builder()
+            .url("https://i.instagram.com/api/v1/media/$mediaId/info/")
+            .header("User-Agent", MOBILE_UA)
+            .header("X-IG-App-Locale", "en_US")
+            .build()
+        val infoBody = client.newCall(infoReq).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            resp.body?.string().orEmpty()
+        }
+        val item = JSONObject(infoBody).optJSONArray("items")?.optJSONObject(0) ?: return@runCatching null
+        parseMobileItem(shortcode, item)
+    }.getOrNull()
+
+    private fun parseGraphQlMedia(shortcode: String, media: JSONObject): InstagramPostResult? {
+        val owner = media.optJSONObject("owner")
+        val uploader = owner?.optString("username")?.takeIf { it.isNotBlank() } ?: "Instagram"
+        val captionEdges = media.optJSONObject("edge_media_to_caption")?.optJSONArray("edges")
+        val rawCaption = captionEdges?.optJSONObject(0)?.optJSONObject("node")?.optString("text").orEmpty().trim()
+        val title = rawCaption.lines().firstOrNull()?.take(80)?.ifBlank { null } ?: "Instagram_$shortcode"
+
+        val items = mutableListOf<InstagramMediaItem>()
+        val sidecar = media.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
+        if (sidecar != null && sidecar.length() > 0) {
+            for (i in 0 until sidecar.length()) {
+                val node = sidecar.optJSONObject(i)?.optJSONObject("node") ?: continue
+                val isVideo = node.optBoolean("is_video", false) && node.optString("video_url").isNotBlank()
+                val displayUrl = bestDisplayUrl(node)
+                val mediaUrl = if (isVideo) node.optString("video_url") else displayUrl
+                if (mediaUrl.isNotBlank()) {
+                    items.add(InstagramMediaItem(url = mediaUrl, isVideo = isVideo, thumbUrl = displayUrl.ifBlank { mediaUrl }))
+                }
+            }
+        } else {
+            val isVideo = media.optBoolean("is_video", false) && media.optString("video_url").isNotBlank()
+            val displayUrl = bestDisplayUrl(media)
+            val mediaUrl = if (isVideo) media.optString("video_url") else displayUrl
+            if (mediaUrl.isNotBlank()) {
+                items.add(InstagramMediaItem(url = mediaUrl, isVideo = isVideo, thumbUrl = displayUrl.ifBlank { mediaUrl }))
+            }
+        }
+        if (items.isEmpty()) return null
+        return InstagramPostResult(
+            shortcode = shortcode,
+            title = title,
+            uploader = "@$uploader",
+            thumbnail = items.first().thumbUrl,
+            items = items
+        )
+    }
+
+    private fun bestDisplayUrl(node: JSONObject): String {
+        val resources = node.optJSONArray("display_resources")
+        if (resources != null && resources.length() > 0) {
+            var bestSrc = ""
+            var bestWidth = -1
+            for (i in 0 until resources.length()) {
+                val r = resources.optJSONObject(i) ?: continue
+                val w = r.optInt("config_width", 0)
+                val src = r.optString("src")
+                if (src.isNotBlank() && w >= bestWidth) {
+                    bestWidth = w
+                    bestSrc = src
+                }
+            }
+            if (bestSrc.isNotBlank()) return bestSrc
+        }
+        return node.optString("display_url")
+    }
+
+    private fun parseMobileItem(shortcode: String, item: JSONObject): InstagramPostResult? {
+        val user = item.optJSONObject("user")?.optString("username")?.takeIf { it.isNotBlank() } ?: "Instagram"
+        val caption = item.optJSONObject("caption")?.optString("text")?.trim()?.lines()?.firstOrNull()?.take(80)
+        val title = caption?.ifBlank { null } ?: "Instagram_$shortcode"
+
+        val items = mutableListOf<InstagramMediaItem>()
+        val carousel: JSONArray? = item.optJSONArray("carousel_media")
+        if (carousel != null && carousel.length() > 0) {
+            for (i in 0 until carousel.length()) {
+                val c = carousel.optJSONObject(i) ?: continue
+                extractSingleMobileMedia(c)?.let { items.add(it) }
+            }
+        } else {
+            extractSingleMobileMedia(item)?.let { items.add(it) }
+        }
+        if (items.isEmpty()) return null
+        return InstagramPostResult(
+            shortcode = shortcode,
+            title = title,
+            uploader = "@$user",
+            thumbnail = items.first().thumbUrl,
+            items = items
+        )
+    }
+
+    private fun extractSingleMobileMedia(obj: JSONObject): InstagramMediaItem? {
+        val imgUrl = obj.optJSONObject("image_versions2")
+            ?.optJSONArray("candidates")
+            ?.let { arr ->
+                var best = ""
+                var maxPixels = -1
+                for (i in 0 until arr.length()) {
+                    val cand = arr.optJSONObject(i) ?: continue
+                    val px = cand.optInt("width", 0) * cand.optInt("height", 0)
+                    val u = cand.optString("url")
+                    if (u.isNotBlank() && px >= maxPixels) {
+                        maxPixels = px
+                        best = u
+                    }
+                }
+                best
+            }.orEmpty()
+
+        val vidUrl = obj.optJSONArray("video_versions")?.let { arr ->
+            var best = ""
+            var maxPixels = -1
+            for (i in 0 until arr.length()) {
+                val cand = arr.optJSONObject(i) ?: continue
+                val px = cand.optInt("width", 0) * cand.optInt("height", 0)
+                val u = cand.optString("url")
+                if (u.isNotBlank() && px >= maxPixels) {
+                    maxPixels = px
+                    best = u
+                }
+            }
+            best
+        }.orEmpty()
+
+        return when {
+            vidUrl.isNotBlank() -> InstagramMediaItem(url = vidUrl, isVideo = true, thumbUrl = imgUrl.ifBlank { vidUrl })
+            imgUrl.isNotBlank() -> InstagramMediaItem(url = imgUrl, isVideo = false, thumbUrl = imgUrl)
+            else -> null
+        }
+    }
+
+    private fun extractEntryField(html: String, entryName: String, field: String): String? {
+        val pattern = Regex("""\["${Regex.escape(entryName)}",.*?,(\{.*?\}),\d+\]""")
+        val rawObj = pattern.find(html)?.groupValues?.getOrNull(1) ?: return null
+        return runCatching { JSONObject(rawObj).optString(field).takeIf { it.isNotBlank() } }.getOrNull()
+    }
+}

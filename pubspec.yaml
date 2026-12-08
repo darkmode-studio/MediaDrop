@@ -1,7 +1,7 @@
 name: mediadrop
-description: On-device social media downloader powered by Flutter and youtubedl-android.
+description: On-device social media downloader powered by Flutter, youtubedl-android (Seal), and Cobalt-style Instagram extractor.
 publish_to: 'none'
-version: 1.1.0+2
+version: 1.2.0+3
 
 environment:
   sdk: '>=3.4.0 <4.0.0'

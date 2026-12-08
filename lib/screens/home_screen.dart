@@ -37,9 +37,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       setState(() {
         if (evt.progress >= 0) _progress = evt.progress / 100.0;
         final pct = evt.progress.toStringAsFixed(0);
-        _status = evt.etaSeconds > 0
-            ? 'Downloading $pct% • ETA ${evt.etaSeconds}s'
-            : (evt.progress > 0 ? 'Downloading $pct%' : _status);
+        if (evt.line.isNotEmpty && evt.progress <= 0) {
+          _status = evt.line;
+        } else {
+          _status = evt.etaSeconds > 0
+              ? 'Downloading $pct% • ETA ${evt.etaSeconds}s'
+              : (evt.progress > 0 ? 'Downloading $pct%' : _status);
+        }
       });
     });
     _checkShared();
@@ -145,37 +149,42 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() {
       _downloading = true;
       _progress = 0.0;
-      _status = 'Initializing on-device yt-dlp engine...';
+      _status = 'Extracting media on device...';
       _error = null;
       _lastSaved = null;
     });
     try {
       final out = await YtDlpService.download(url: url, mode: _mode);
-      final fmt = _mode == 'audio_mp3' ? 'MP3' : _mode == 'hd_720' ? '720p MP4' : 'Best MP4';
-      await HistoryDb.insert(DownloadRecord(
-        title: _preview?.title ?? out.title,
-        sourceUrl: url,
-        filePath: out.filePath,
-        platform: _preview?.platform ?? out.platform,
-        format: fmt,
-        thumbnail: _preview?.thumbnail ?? out.thumbnail,
-        fileSizeBytes: out.fileSizeBytes,
-        createdAt: DateTime.now().millisecondsSinceEpoch,
-      ));
+      for (final saved in out.files) {
+        await HistoryDb.insert(DownloadRecord(
+          title: saved.title.isNotEmpty ? saved.title : (_preview?.title ?? out.title),
+          sourceUrl: url,
+          filePath: saved.filePath,
+          platform: _preview?.platform ?? out.platform,
+          format: saved.format,
+          thumbnail: _preview?.thumbnail ?? out.thumbnail,
+          fileSizeBytes: saved.fileSizeBytes,
+          createdAt: DateTime.now().millisecondsSinceEpoch,
+        ));
+      }
       widget.onDownloadCompleted();
       if (mounted) {
+        final count = out.files.length;
+        final isImg = out.format == 'Photo';
+        final folderLabel = isImg ? 'Pictures/MediaDrop' : 'Downloads/MediaDrop';
         setState(() {
           _progress = 1.0;
-          _status = 'Saved to Downloads/MediaDrop';
+          _status = count > 1 ? 'Saved $count items to $folderLabel' : 'Saved to $folderLabel';
           _lastSaved = out;
         });
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           behavior: SnackBarBehavior.floating,
-          content: Text('Saved: ${out.displayName}'),
+          content: Text(count > 1 ? 'Saved $count items (${out.displayName}...)' : 'Saved: ${out.displayName}'),
           action: SnackBarAction(
             label: 'Share',
             onPressed: () {
-              if (out.filePath.isNotEmpty) Share.shareXFiles([XFile(out.filePath)]);
+              final paths = out.files.map((f) => f.filePath).where((p) => p.isNotEmpty).map((p) => XFile(p)).toList();
+              if (paths.isNotEmpty) Share.shareXFiles(paths);
             },
           ),
         ));
@@ -221,7 +230,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
                     ),
                     Text(
-                      'On-device yt-dlp • Zero ads or proxy',
+                      'Instagram Photos + YouTube Videos',
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
                     ),
                   ],
@@ -234,7 +243,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
-                  'v1.1.0',
+                  'v1.2.0',
                   style: TextStyle(
                     color: cs.onPrimaryContainer,
                     fontSize: 12,
@@ -276,7 +285,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   }),
                   keyboardType: TextInputType.url,
                   decoration: InputDecoration(
-                    hintText: 'Paste TikTok, Instagram, Facebook, or YouTube URL',
+                    hintText: 'Paste Instagram photo/carousel/reel or YouTube URL',
                     filled: true,
                     fillColor: isDark ? const Color(0xFF121721) : const Color(0xFFF4F7FC),
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: border)),
@@ -303,7 +312,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   children: [
                     _FormatChip(
                       label: 'Best MP4',
-                      hint: 'Max quality',
+                      hint: 'Auto / max res',
                       icon: Icons.hd_rounded,
                       selected: _mode == 'best_mp4',
                       onTap: () => setState(() => _mode = 'best_mp4'),
@@ -314,6 +323,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       icon: Icons.sd_rounded,
                       selected: _mode == 'hd_720',
                       onTap: () => setState(() => _mode = 'hd_720'),
+                    ),
+                    _FormatChip(
+                      label: 'IG Photos',
+                      hint: 'Images/carousel',
+                      icon: Icons.photo_library_rounded,
+                      selected: _mode == 'photo',
+                      onTap: () => setState(() => _mode = 'photo'),
                     ),
                     _FormatChip(
                       label: 'Audio MP3',
@@ -387,7 +403,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            _lastSaved!.displayName,
+                            _lastSaved!.files.length > 1
+                                ? '${_lastSaved!.files.length} items saved (${_lastSaved!.displayName})'
+                                : _lastSaved!.displayName,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
@@ -400,7 +418,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         IconButton(
                           tooltip: 'Share',
                           icon: const Icon(Icons.share_rounded, size: 19),
-                          onPressed: () => Share.shareXFiles([XFile(_lastSaved!.filePath)]),
+                          onPressed: () {
+                            final paths = _lastSaved!.files
+                                .map((f) => f.filePath)
+                                .where((p) => p.isNotEmpty)
+                                .map((p) => XFile(p))
+                                .toList();
+                            if (paths.isNotEmpty) Share.shareXFiles(paths);
+                          },
                         ),
                       ],
                     ),
@@ -456,21 +481,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           ),
                         ),
                       ),
-                      Positioned(
-                        right: 12,
-                        bottom: 10,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withAlpha(175),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            _preview!.formattedDuration,
-                            style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w600),
+                      if (_preview!.duration > 0)
+                        Positioned(
+                          right: 12,
+                          bottom: 10,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withAlpha(175),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              _preview!.formattedDuration,
+                              style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w600),
+                            ),
                           ),
                         ),
-                      ),
                     ],
                   ),
                   Padding(

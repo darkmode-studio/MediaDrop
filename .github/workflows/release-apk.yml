@@ -32,7 +32,7 @@ jobs:
           flutter create --org com.darkmodestudio --project-name mediadrop --platforms android .
           rm -rf test
 
-      - name: Apply MediaDrop Android native bridge & R8 optimization config
+      - name: Apply MediaDrop Android native bridge & Seal/Cobalt engine config
         run: python3 .github/scripts/patch_android.py
 
       - name: Install Dart dependencies
@@ -41,31 +41,33 @@ jobs:
       - name: Analyze Dart code
         run: flutter analyze --no-fatal-infos
 
-      - name: Build optimized arm64-v8a Release APK
-        run: flutter build apk --release --split-per-abi --target-platform android-arm64 --obfuscate --split-debug-info=build/debug-info
+      - name: Build arm64-v8a Release APK
+        run: flutter build apk --release --split-per-abi --target-platform android-arm64
 
       - name: Prepare Release APK artifact
         run: |
           mkdir -p release_out
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk release_out/MediaDrop-v1.1.0-arm64-v8a-release.apk
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk release_out/MediaDrop-v1.2.0-arm64-v8a-release.apk
           ls -lh release_out/
 
       - name: Upload APK workflow artifact
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: MediaDrop-v1.1.0-arm64-v8a-release
-          path: release_out/MediaDrop-v1.1.0-arm64-v8a-release.apk
+          name: MediaDrop-v1.2.0-arm64-v8a-release
+          path: release_out/MediaDrop-v1.2.0-arm64-v8a-release.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.1.0
-          name: MediaDrop v1.1.0
+          tag_name: v1.2.0
+          name: MediaDrop v1.2.0
           body: |
-            ## MediaDrop v1.1.0 (`arm64-v8a` Optimized Release)
-            - **UI & UX Upgrade**: Version badge, richer format selector cards with quality hints, responsive 16:9 media preview banner, inline saved-file Open/Share actions, history search + video/audio filters, and Clear All confirmation
-            - **APK Optimization**: Enabled R8 minification (`isMinifyEnabled = true`), resource shrinking (`isShrinkResources = true`), Dart AOT obfuscation + split debug info (`--obfuscate --split-debug-info`), and `arm64-v8a` ABI split
-          files: release_out/MediaDrop-v1.1.0-arm64-v8a-release.apk
+            ## MediaDrop v1.2.0 (`arm64-v8a`)
+            - **Startup Crash Fix**: Fixed R8 stripping `org.apache.commons.compress.archivers.zip.**` & `com.yausername.**` (using proven rules from `JunkFood02/Seal` & `deniscerri/ytdlnis`), upgraded `youtubedl-android` from `0.16.0` to `0.17.3`, removed `--obfuscate`, and guarded native initialization with `catch (Throwable)`
+            - **Instagram Photos & Carousels**: Added native `InstagramExtractor` (modeled on `imputnet/cobalt`'s HTML embed -> Web GraphQL -> Mobile oEmbed/API pipeline) to download single Instagram photos, multi-image carousels, and Reels directly into `Pictures/MediaDrop` & `Downloads/MediaDrop`
+            - **YouTube & Video/Audio**: Powered by `youtubedl-android:0.17.3` + `FFmpeg` for Best MP4, 720p MP4, and Audio MP3
+          files: release_out/MediaDrop-v1.2.0-arm64-v8a-release.apk
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

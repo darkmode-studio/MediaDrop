@@ -9,6 +9,21 @@ class DownloadProgress {
   const DownloadProgress({required this.progress, required this.etaSeconds, required this.line});
 }
 
+class SavedMediaItem {
+  final String filePath;
+  final String displayName;
+  final int fileSizeBytes;
+  final String format;
+  final String title;
+  const SavedMediaItem({
+    required this.filePath,
+    required this.displayName,
+    required this.fileSizeBytes,
+    required this.format,
+    required this.title,
+  });
+}
+
 class DownloadOutcome {
   final String filePath;
   final String displayName;
@@ -16,6 +31,8 @@ class DownloadOutcome {
   final String title;
   final String platform;
   final String thumbnail;
+  final String format;
+  final List<SavedMediaItem> files;
   const DownloadOutcome({
     required this.filePath,
     required this.displayName,
@@ -23,6 +40,8 @@ class DownloadOutcome {
     required this.title,
     required this.platform,
     required this.thumbnail,
+    required this.format,
+    required this.files,
   });
 }
 
@@ -45,15 +64,27 @@ class YtDlpService {
   }
 
   static Future<bool> init() async {
-    try { return (await _channel.invokeMethod<bool>('init')) ?? false; } catch (_) { return false; }
+    try {
+      return (await _channel.invokeMethod<bool>('init')) ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 
   static Future<String?> getSharedUrl() async {
-    try { return await _channel.invokeMethod<String>('getSharedUrl'); } catch (_) { return null; }
+    try {
+      return await _channel.invokeMethod<String>('getSharedUrl');
+    } catch (_) {
+      return null;
+    }
   }
 
   static Future<String> getVersion() async {
-    try { return (await _channel.invokeMethod<String>('getVersion')) ?? 'Unknown'; } catch (_) { return 'Not initialized'; }
+    try {
+      return (await _channel.invokeMethod<String>('getVersion')) ?? 'Unknown';
+    } catch (_) {
+      return 'Not initialized';
+    }
   }
 
   static Future<MediaInfo> fetchInfo(String url) async {
@@ -65,13 +96,42 @@ class YtDlpService {
   static Future<DownloadOutcome> download({required String url, required String mode}) async {
     final map = await _channel.invokeMethod<Map<dynamic, dynamic>>('download', {'url': url, 'mode': mode});
     if (map == null) throw Exception('Download failed without output.');
+    final rawFiles = (map['files'] as List<dynamic>?) ?? const [];
+    final parsedFiles = rawFiles.whereType<Map<dynamic, dynamic>>().map((f) {
+      return SavedMediaItem(
+        filePath: (f['filePath'] as String?) ?? '',
+        displayName: (f['displayName'] as String?) ?? 'media',
+        fileSizeBytes: (f['fileSizeBytes'] as num?)?.toInt() ?? 0,
+        format: (f['format'] as String?) ?? 'MP4',
+        title: (f['title'] as String?) ?? 'Media',
+      );
+    }).toList();
+
+    final primaryPath = (map['filePath'] as String?) ?? '';
+    final primaryName = (map['displayName'] as String?) ?? 'media';
+    final primarySize = (map['fileSizeBytes'] as num?)?.toInt() ?? 0;
+    final primaryTitle = (map['title'] as String?) ?? 'Downloaded Media';
+    final primaryFormat = (map['format'] as String?) ?? 'Best MP4';
+
     return DownloadOutcome(
-      filePath: (map['filePath'] as String?) ?? '',
-      displayName: (map['displayName'] as String?) ?? 'media',
-      fileSizeBytes: (map['fileSizeBytes'] as num?)?.toInt() ?? 0,
-      title: (map['title'] as String?) ?? 'Downloaded Media',
+      filePath: primaryPath,
+      displayName: primaryName,
+      fileSizeBytes: primarySize,
+      title: primaryTitle,
       platform: (map['platform'] as String?) ?? 'Media',
       thumbnail: (map['thumbnail'] as String?) ?? '',
+      format: primaryFormat,
+      files: parsedFiles.isNotEmpty
+          ? parsedFiles
+          : [
+              SavedMediaItem(
+                filePath: primaryPath,
+                displayName: primaryName,
+                fileSizeBytes: primarySize,
+                format: primaryFormat,
+                title: primaryTitle,
+              ),
+            ],
     );
   }
 
@@ -80,6 +140,10 @@ class YtDlpService {
   }
 
   static Future<bool> openFile(String path) async {
-    try { return (await _channel.invokeMethod<bool>('openFile', {'path': path})) ?? false; } catch (_) { return false; }
+    try {
+      return (await _channel.invokeMethod<bool>('openFile', {'path': path})) ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 }

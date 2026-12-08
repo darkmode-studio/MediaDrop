@@ -32,6 +32,8 @@ class MainActivity : FlutterActivity() {
 
     @Volatile
     private var initialized = false
+    @Volatile
+    private var lastInitError: String? = null
     private var progressSink: EventChannel.EventSink? = null
     private var pendingSharedUrl: String? = null
 
@@ -56,10 +58,22 @@ class MainActivity : FlutterActivity() {
         if (initialized) return
         synchronized(this) {
             if (!initialized) {
-                YoutubeDL.getInstance().init(applicationContext)
-                FFmpeg.getInstance().init(applicationContext)
-                initialized = true
+                try {
+                    YoutubeDL.getInstance().init(applicationContext)
+                    FFmpeg.getInstance().init(applicationContext)
+                    lastInitError = null
+                    initialized = true
+                } catch (t: Throwable) {
+                    lastInitError = t.message ?: t.javaClass.simpleName
+                    throw IllegalStateException("Engine init failed: $lastInitError", t)
+                }
             }
+        }
+    }
+
+    private fun emitProgress(progress: Double, eta: Long, line: String) {
+        mainHandler.post {
+            progressSink?.success(hashMapOf("progress" to progress, "eta" to eta, "line" to line))
         }
     }
 
@@ -78,8 +92,8 @@ class MainActivity : FlutterActivity() {
                         try {
                             ensureInitialized()
                             mainHandler.post { result.success(true) }
-                        } catch (e: Exception) {
-                            mainHandler.post { result.error("INIT_ERROR", e.message ?: "Init failed", null) }
+                        } catch (_: Throwable) {
+                            mainHandler.post { result.success(false) }
                         }
                     }
                     "getSharedUrl" -> {
@@ -92,8 +106,9 @@ class MainActivity : FlutterActivity() {
                             ensureInitialized()
                             val ver = YoutubeDL.getInstance().version(applicationContext) ?: "Unknown"
                             mainHandler.post { result.success(ver) }
-                        } catch (_: Exception) {
-                            mainHandler.post { result.success("Unavailable") }
+                        } catch (t: Throwable) {
+                            val err = lastInitError ?: t.message
+                            mainHandler.post { result.success(if (err.isNullOrBlank()) "Unavailable" else "Error: $err") }
                         }
                     }
                     "updateYtDlp" -> executor.execute {
@@ -106,14 +121,31 @@ class MainActivity : FlutterActivity() {
                                 else -> "Update check finished"
                             }
                             mainHandler.post { result.success(msg) }
-                        } catch (e: Exception) {
-                            mainHandler.post { result.error("UPDATE_ERROR", e.message ?: "Update failed", null) }
+                        } catch (t: Throwable) {
+                            mainHandler.post { result.error("UPDATE_ERROR", t.message ?: "Update failed", null) }
                         }
                     }
                     "fetchInfo" -> {
                         val url = call.argument<String>("url") ?: ""
                         executor.execute {
                             try {
+                                if (InstagramExtractor.isInstagramUrl(url)) {
+                                    val ig = InstagramExtractor.fetchPost(url)
+                                    if (ig != null) {
+                                        val first = ig.items.first()
+                                        val countNote = if (ig.items.size > 1) " (${ig.items.size} items)" else ""
+                                        val payload = hashMapOf<String, Any?>(
+                                            "title" to "${ig.title}$countNote",
+                                            "uploader" to ig.uploader,
+                                            "duration" to 0,
+                                            "thumbnail" to ig.thumbnail,
+                                            "extractor" to "Instagram",
+                                            "ext" to if (first.isVideo) "mp4" else "jpg"
+                                        )
+                                        mainHandler.post { result.success(payload) }
+                                        return@execute
+                                    }
+                                }
                                 ensureInitialized()
                                 val info = YoutubeDL.getInstance().getInfo(url)
                                 val payload = hashMapOf<String, Any?>(
@@ -125,8 +157,8 @@ class MainActivity : FlutterActivity() {
                                     "ext" to (info.ext ?: "mp4")
                                 )
                                 mainHandler.post { result.success(payload) }
-                            } catch (e: Exception) {
-                                mainHandler.post { result.error("INFO_ERROR", e.message ?: "Info fetch failed", null) }
+                            } catch (t: Throwable) {
+                                mainHandler.post { result.error("INFO_ERROR", t.message ?: "Info fetch failed", null) }
                             }
                         }
                     }
@@ -135,6 +167,54 @@ class MainActivity : FlutterActivity() {
                         val mode = call.argument<String>("mode") ?: "best_mp4"
                         executor.execute {
                             try {
+                                // Instagram image/carousel/video support via Cobalt-style extractor
+                                if (InstagramExtractor.isInstagramUrl(url) && mode != "audio_mp3") {
+                                    emitProgress(5.0, 0L, "Extracting Instagram media...")
+                                    val ig = InstagramExtractor.fetchPost(url)
+                                    if (ig != null && ig.items.isNotEmpty()) {
+                                        val hasImages = ig.items.any { !it.isVideo }
+                                        if (hasImages || mode == "photo" || ig.items.size > 1) {
+                                            val workDir = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "ig_${System.currentTimeMillis()}")
+                                            workDir.mkdirs()
+                                            val savedFiles = mutableListOf<HashMap<String, Any?>>()
+                                            val total = ig.items.size
+                                            ig.items.forEachIndexed { idx, item ->
+                                                val ext = if (item.isVideo) "mp4" else "jpg"
+                                                val tempFile = File(workDir, "Instagram_${ig.shortcode}_${idx + 1}.$ext")
+                                                emitProgress(((idx) * 100.0) / total, 0L, "Downloading item ${idx + 1}/$total...")
+                                                InstagramExtractor.downloadToFile(item.url, tempFile)
+                                                val exported = exportToPublicMedia(tempFile, isImage = !item.isVideo)
+                                                savedFiles.add(
+                                                    hashMapOf(
+                                                        "filePath" to exported.absolutePath,
+                                                        "displayName" to exported.name,
+                                                        "fileSizeBytes" to exported.length(),
+                                                        "format" to if (item.isVideo) "MP4" else "Photo",
+                                                        "title" to if (total > 1) "${ig.title} (${idx + 1}/$total)" else ig.title
+                                                    )
+                                                )
+                                                emitProgress(((idx + 1) * 100.0) / total, 0L, "Saved ${idx + 1}/$total")
+                                            }
+                                            workDir.deleteRecursively()
+                                            val first = savedFiles.first()
+                                            mainHandler.post {
+                                                result.success(hashMapOf<String, Any?>(
+                                                    "filePath" to first["filePath"],
+                                                    "displayName" to first["displayName"],
+                                                    "fileSizeBytes" to first["fileSizeBytes"],
+                                                    "title" to ig.title,
+                                                    "platform" to "Instagram",
+                                                    "thumbnail" to ig.thumbnail,
+                                                    "format" to first["format"],
+                                                    "files" to savedFiles
+                                                ))
+                                            }
+                                            return@execute
+                                        }
+                                    }
+                                }
+
+                                // Fallback or YouTube/TikTok/X/Audio via youtubedl-android
                                 ensureInitialized()
                                 val workDir = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "work_${System.currentTimeMillis()}")
                                 workDir.mkdirs()
@@ -146,7 +226,7 @@ class MainActivity : FlutterActivity() {
                                     title = info.title ?: info.fulltitle ?: title
                                     platform = info.extractorKey ?: info.extractor ?: platform
                                     thumbnail = info.thumbnail ?: ""
-                                } catch (_: Exception) {}
+                                } catch (_: Throwable) {}
 
                                 val req = YoutubeDLRequest(url)
                                 req.addOption("--no-mtime")
@@ -168,16 +248,21 @@ class MainActivity : FlutterActivity() {
                                     }
                                 }
                                 YoutubeDL.getInstance().execute(req, UUID.randomUUID().toString()) { progress, eta, line ->
-                                    mainHandler.post {
-                                        progressSink?.success(hashMapOf("progress" to progress.toDouble(), "eta" to eta, "line" to (line ?: "")))
-                                    }
+                                    emitProgress(progress.toDouble(), eta, line ?: "")
                                 }
                                 val out = workDir.listFiles()
                                     ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
                                     ?.maxByOrNull { it.length() }
                                     ?: throw IllegalStateException("No output media file produced.")
-                                val saved = exportToPublicDownloads(out)
+                                val isImg = out.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp")
+                                val saved = exportToPublicMedia(out, isImage = isImg)
                                 workDir.deleteRecursively()
+                                val fmt = when {
+                                    isImg -> "Photo"
+                                    mode == "audio_mp3" -> "MP3"
+                                    mode == "hd_720" -> "720p MP4"
+                                    else -> "Best MP4"
+                                }
                                 mainHandler.post {
                                     result.success(hashMapOf<String, Any?>(
                                         "filePath" to saved.absolutePath,
@@ -185,11 +270,21 @@ class MainActivity : FlutterActivity() {
                                         "fileSizeBytes" to saved.length(),
                                         "title" to title,
                                         "platform" to platform,
-                                        "thumbnail" to thumbnail
+                                        "thumbnail" to thumbnail,
+                                        "format" to fmt,
+                                        "files" to listOf(
+                                            hashMapOf(
+                                                "filePath" to saved.absolutePath,
+                                                "displayName" to saved.name,
+                                                "fileSizeBytes" to saved.length(),
+                                                "format" to fmt,
+                                                "title" to title
+                                            )
+                                        )
                                     ))
                                 }
-                            } catch (e: Exception) {
-                                mainHandler.post { result.error("DOWNLOAD_ERROR", e.message ?: "Download failed", null) }
+                            } catch (t: Throwable) {
+                                mainHandler.post { result.error("DOWNLOAD_ERROR", t.message ?: "Download failed", null) }
                             }
                         }
                     }
@@ -205,7 +300,7 @@ class MainActivity : FlutterActivity() {
                             }
                             startActivity(Intent.createChooser(openIntent, "Open with"))
                             result.success(true)
-                        } catch (_: Exception) {
+                        } catch (_: Throwable) {
                             result.success(false)
                         }
                     }
@@ -214,40 +309,48 @@ class MainActivity : FlutterActivity() {
             }
     }
 
-    private fun exportToPublicDownloads(source: File): File {
-        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(source.extension.lowercase()) ?: "application/octet-stream"
+    private fun exportToPublicMedia(source: File, isImage: Boolean): File {
+        val ext = source.extension.lowercase()
+        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: if (isImage) "image/jpeg" else "application/octet-stream"
         val cleanName = source.name.replace(Regex("[^A-Za-z0-9._\\- ]"), "_")
-        val localDir = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "MediaDrop")
+        val subDir = if (isImage) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_DOWNLOADS
+        val localDir = File(getExternalFilesDir(subDir), "MediaDrop")
         localDir.mkdirs()
         val localTarget = File(localDir, cleanName)
         source.copyTo(localTarget, overwrite = true)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, cleanName)
-                    put(MediaStore.Downloads.MIME_TYPE, mime)
-                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/MediaDrop")
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }
                 val resolver = applicationContext.contentResolver
-                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                val collection = if (isImage) {
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                } else {
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                }
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, cleanName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "$subDir/MediaDrop")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(collection, values)
                 if (uri != null) {
                     resolver.openOutputStream(uri)?.use { out -> FileInputStream(localTarget).use { it.copyTo(out) } }
                     values.clear()
-                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                     resolver.update(uri, values, null, null)
                 }
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {}
         } else {
             try {
-                val pubDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "MediaDrop")
+                val pubDir = File(Environment.getExternalStoragePublicDirectory(subDir), "MediaDrop")
                 pubDir.mkdirs()
                 val pubFile = File(pubDir, cleanName)
                 localTarget.copyTo(pubFile, overwrite = true)
                 MediaScannerConnection.scanFile(applicationContext, arrayOf(pubFile.absolutePath), arrayOf(mime), null)
                 return pubFile
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {}
         }
         return localTarget
     }

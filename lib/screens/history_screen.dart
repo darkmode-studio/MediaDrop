@@ -46,7 +46,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Clear download history?'),
-        content: const Text('This removes history entries from MediaDrop. Saved files in Downloads/MediaDrop stay on your device.'),
+        content: const Text('This removes history entries from MediaDrop. Saved files remain on your device.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Clear All')),
@@ -64,7 +64,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
     return _items.where((item) {
       final matchesFilter = _filter == 'All' ||
           (_filter == 'Audio' && item.format == 'MP3') ||
-          (_filter == 'Video' && item.format != 'MP3');
+          (_filter == 'Photo' && item.format == 'Photo') ||
+          (_filter == 'Video' && item.format != 'MP3' && item.format != 'Photo');
       final matchesQuery = q.isEmpty ||
           item.title.toLowerCase().contains(q) ||
           item.platform.toLowerCase().contains(q);
@@ -111,10 +112,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
               ),
             ),
             const SizedBox(height: 10),
-            Padding(
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Row(
-                children: ['All', 'Video', 'Audio'].map((label) {
+                children: ['All', 'Video', 'Photo', 'Audio'].map((label) {
                   return Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: ChoiceChip(
@@ -152,6 +154,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         itemBuilder: (context, i) {
                           final item = visible[i];
                           final exists = item.filePath.isNotEmpty && File(item.filePath).existsSync();
+                          final icon = item.format == 'MP3'
+                              ? Icons.music_note_rounded
+                              : (item.format == 'Photo' ? Icons.image_rounded : Icons.video_file_rounded);
                           return Container(
                             padding: const EdgeInsets.all(14),
                             decoration: BoxDecoration(
@@ -168,10 +173,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                     color: cs.primary.withAlpha(24),
                                     borderRadius: BorderRadius.circular(11),
                                   ),
-                                  child: Icon(
-                                    item.format == 'MP3' ? Icons.music_note_rounded : Icons.video_file_rounded,
-                                    color: cs.primary,
-                                  ),
+                                  child: Icon(icon, color: cs.primary),
                                 ),
                                 const SizedBox(width: 12),
                                 Expanded(
@@ -191,7 +193,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                   ),
                                 ),
                                 IconButton(
-                                  icon: const Icon(Icons.play_arrow_rounded),
+                                  icon: const Icon(Icons.open_in_new_rounded, size: 20),
                                   onPressed: exists ? () => YtDlpService.openFile(item.filePath) : null,
                                 ),
                                 IconButton(
