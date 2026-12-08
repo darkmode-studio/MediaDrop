@@ -17,6 +17,9 @@ PROGUARD_RULES = """# Keep Flutter engine & plugins
 -keep class com.yausername.youtubedl_common.** { *; }
 -dontwarn com.yausername.**
 -dontwarn org.apache.commons.**
+
+# Flutter deferred PlayCore references (unused in APK builds)
+-dontwarn com.google.android.play.core.**
 """
 
 
