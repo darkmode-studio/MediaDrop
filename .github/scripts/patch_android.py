@@ -1,5 +1,25 @@
 import os, re, shutil
 
+PROGUARD_RULES = """# Keep Flutter engine & plugins
+-keep class io.flutter.app.** { *; }
+-keep class io.flutter.plugin.** { *; }
+-keep class io.flutter.util.** { *; }
+-keep class io.flutter.view.** { *; }
+-keep class io.flutter.** { *; }
+-keep class io.flutter.plugins.** { *; }
+
+# Keep MediaDrop native bridge
+-keep class com.darkmodestudio.mediadrop.** { *; }
+
+# Keep youtubedl-android and FFmpeg JNI wrappers
+-keep class com.yausername.youtubedl_android.** { *; }
+-keep class com.yausername.ffmpeg.** { *; }
+-keep class com.yausername.youtubedl_common.** { *; }
+-dontwarn com.yausername.**
+-dontwarn org.apache.commons.**
+"""
+
+
 def patch_gradle():
     kts_path = "android/app/build.gradle.kts"
     groovy_path = "android/app/build.gradle"
@@ -23,6 +43,23 @@ def patch_gradle():
         )
         text = re.sub(r"(android\s*\{)", r"\1" + pkg, text, count=1)
 
+    if is_kts and "isMinifyEnabled" not in text:
+        release_opt = (
+            '        release {\n'
+            '            isMinifyEnabled = true\n'
+            '            isShrinkResources = true\n'
+            '            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")\n'
+        )
+        text = re.sub(r"release\s*\{\s*", release_opt, text, count=1)
+    elif (not is_kts) and "minifyEnabled" not in text:
+        release_opt = (
+            '        release {\n'
+            '            minifyEnabled true\n'
+            '            shrinkResources true\n'
+            '            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"\n'
+        )
+        text = re.sub(r"release\s*\{\s*", release_opt, text, count=1)
+
     deps = (
         '\n\ndependencies {\n'
         '    implementation("io.github.junkfood02.youtubedl-android:library:0.16.0")\n'
@@ -39,7 +76,10 @@ def patch_gradle():
 
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
-    print(f"Patched {path} successfully.")
+    with open("android/app/proguard-rules.pro", "w", encoding="utf-8") as f:
+        f.write(PROGUARD_RULES)
+    print(f"Patched {path} and proguard-rules.pro successfully.")
+
 
 def overlay():
     os.makedirs("android/app/src/main/kotlin/com/darkmodestudio/mediadrop", exist_ok=True)
@@ -55,6 +95,7 @@ def overlay():
     with open("android/app/src/main/res/values/ic_launcher_colors.xml", "w", encoding="utf-8") as f:
         f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0078D4</color>\n</resources>\n')
     print("Overlayed custom Android files successfully.")
+
 
 if __name__ == "__main__":
     overlay()

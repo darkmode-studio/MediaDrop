@@ -16,6 +16,8 @@ class HistoryScreen extends StatefulWidget {
 class _HistoryScreenState extends State<HistoryScreen> {
   List<DownloadRecord> _items = [];
   bool _loading = true;
+  String _query = '';
+  String _filter = 'All';
 
   @override
   void initState() {
@@ -31,7 +33,43 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   Future<void> _load() async {
     final rows = await HistoryDb.listAll();
-    if (mounted) setState(() { _items = rows; _loading = false; });
+    if (mounted) {
+      setState(() {
+        _items = rows;
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _confirmClearAll() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Clear download history?'),
+        content: const Text('This removes history entries from MediaDrop. Saved files in Downloads/MediaDrop stay on your device.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Clear All')),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await HistoryDb.clearAll();
+      await _load();
+    }
+  }
+
+  List<DownloadRecord> get _filteredItems {
+    final q = _query.trim().toLowerCase();
+    return _items.where((item) {
+      final matchesFilter = _filter == 'All' ||
+          (_filter == 'Audio' && item.format == 'MP3') ||
+          (_filter == 'Video' && item.format != 'MP3');
+      final matchesQuery = q.isEmpty ||
+          item.title.toLowerCase().contains(q) ||
+          item.platform.toLowerCase().contains(q);
+      return matchesFilter && matchesQuery;
+    }).toList();
   }
 
   @override
@@ -40,6 +78,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = isDark ? const Color(0xFF1A202C) : Colors.white;
     final border = isDark ? const Color(0xFF2B3445) : const Color(0xFFDCE3F0);
+    final visible = _filteredItems;
+
     return SafeArea(
       child: Column(
         children: [
@@ -50,41 +90,121 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 Text('Download History', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
                 const Spacer(),
                 if (_items.isNotEmpty)
-                  TextButton(onPressed: () async { await HistoryDb.clearAll(); await _load(); }, child: const Text('Clear All')),
+                  TextButton(onPressed: _confirmClearAll, child: const Text('Clear All')),
               ],
             ),
           ),
+          if (_items.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: TextField(
+                onChanged: (v) => setState(() => _query = v),
+                decoration: InputDecoration(
+                  hintText: 'Search downloads or platform...',
+                  prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                  isDense: true,
+                  filled: true,
+                  fillColor: cardBg,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: border)),
+                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: border)),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Row(
+                children: ['All', 'Video', 'Audio'].map((label) {
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(label),
+                      selected: _filter == label,
+                      onSelected: (_) => setState(() => _filter = label),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
-                : _items.isEmpty
-                    ? Center(child: Text('No downloads yet', style: TextStyle(color: cs.onSurfaceVariant)))
+                : visible.isEmpty
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.history_rounded, size: 42, color: cs.onSurfaceVariant.withAlpha(140)),
+                            const SizedBox(height: 8),
+                            Text(
+                              _items.isEmpty ? 'No downloads yet' : 'No matching downloads',
+                              style: TextStyle(color: cs.onSurfaceVariant, fontWeight: FontWeight.w600),
+                            ),
+                          ],
+                        ),
+                      )
                     : ListView.separated(
                         padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-                        itemCount: _items.length,
+                        itemCount: visible.length,
                         separatorBuilder: (_, __) => const SizedBox(height: 10),
                         itemBuilder: (context, i) {
-                          final item = _items[i];
+                          final item = visible[i];
                           final exists = item.filePath.isNotEmpty && File(item.filePath).existsSync();
                           return Container(
                             padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(color: cardBg, borderRadius: BorderRadius.circular(16), border: Border.all(color: border)),
+                            decoration: BoxDecoration(
+                              color: cardBg,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(color: border),
+                            ),
                             child: Row(
                               children: [
-                                Icon(item.format == 'MP3' ? Icons.music_note_rounded : Icons.video_file_rounded, color: cs.primary),
+                                Container(
+                                  width: 40,
+                                  height: 40,
+                                  decoration: BoxDecoration(
+                                    color: cs.primary.withAlpha(24),
+                                    borderRadius: BorderRadius.circular(11),
+                                  ),
+                                  child: Icon(
+                                    item.format == 'MP3' ? Icons.music_note_rounded : Icons.video_file_rounded,
+                                    color: cs.primary,
+                                  ),
+                                ),
                                 const SizedBox(width: 12),
                                 Expanded(
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
                                       Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
-                                      Text('${item.platform} • ${item.format} ${item.formattedSize}', style: Theme.of(context).textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                                      Text(
+                                        exists
+                                            ? '${item.platform} • ${item.format} ${item.formattedSize}'
+                                            : '${item.platform} • ${item.format} • File missing',
+                                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                              color: exists ? cs.onSurfaceVariant : cs.error,
+                                            ),
+                                      ),
                                     ],
                                   ),
                                 ),
-                                IconButton(icon: const Icon(Icons.play_arrow_rounded), onPressed: exists ? () => YtDlpService.openFile(item.filePath) : null),
-                                IconButton(icon: const Icon(Icons.share_rounded, size: 20), onPressed: exists ? () => Share.shareXFiles([XFile(item.filePath)]) : null),
-                                IconButton(icon: const Icon(Icons.delete_outline_rounded, size: 20), onPressed: () async { if (item.id != null) await HistoryDb.deleteById(item.id!); await _load(); }),
+                                IconButton(
+                                  icon: const Icon(Icons.play_arrow_rounded),
+                                  onPressed: exists ? () => YtDlpService.openFile(item.filePath) : null,
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.share_rounded, size: 20),
+                                  onPressed: exists ? () => Share.shareXFiles([XFile(item.filePath)]) : null,
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                                  onPressed: () async {
+                                    if (item.id != null) await HistoryDb.deleteById(item.id!);
+                                    await _load();
+                                  },
+                                ),
                               ],
                             ),
                           );

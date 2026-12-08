@@ -35,7 +35,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _update() async {
-    setState(() { _updating = true; _msg = null; });
+    setState(() {
+      _updating = true;
+      _msg = null;
+    });
     try {
       final res = await YtDlpService.updateYtDlp();
       await _loadVer();
@@ -99,13 +102,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 12),
                 FilledButton.tonalIcon(
                   onPressed: _updating ? null : _update,
-                  icon: _updating ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.system_update_alt_rounded, size: 18),
+                  icon: _updating
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.system_update_alt_rounded, size: 18),
                   label: Text(_updating ? 'Updating yt-dlp...' : 'Update yt-dlp Engine'),
                 ),
                 if (_msg != null) ...[
                   const SizedBox(height: 8),
                   Text(_msg!, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: cs.primary)),
                 ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(color: cardBg, borderRadius: BorderRadius.circular(18), border: Border.all(color: border)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('About MediaDrop', style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
+                const SizedBox(height: 6),
+                Text(
+                  'Version 1.1.0 • On-device yt-dlp + FFmpeg exporter saving to Downloads/MediaDrop.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+                ),
               ],
             ),
           ),
