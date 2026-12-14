@@ -1,5 +1,7 @@
 package com.darkmodestudio.mediadrop
 
+import android.net.Uri
+import android.util.Base64
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,14 +26,31 @@ data class InstagramPostResult(
 )
 
 /**
- * Multi-strategy Instagram photo, carousel, and reel extractor modeled after
- * imputnet/cobalt's Instagram service (HTML embed -> Web GraphQL -> Mobile oEmbed/Info).
+ * Multi-strategy Instagram photo, carousel, reel, and story/highlight extractor modeled after
+ * imputnet/cobalt's Instagram service (HTML embed -> Web GraphQL -> Mobile oEmbed/Info -> Authenticated Stories/Highlights).
  */
 object InstagramExtractor {
     private const val CHROME_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     private const val MOBILE_UA =
         "Instagram 275.0.0.27.98 Android (33/13; 280dpi; 720x1423; Xiaomi; Redmi 7; onclite; qcom; en_US; 458229237)"
+
+    @Volatile
+    private var sessionCookie: String? = null
+
+    fun setSessionCookie(cookie: String?) {
+        sessionCookie = cookie?.takeIf { it.isNotBlank() }
+    }
+
+    private fun extractCookieValue(cookie: String?, key: String): String? {
+        if (cookie.isNullOrBlank()) return null
+        return cookie.split(";")
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("$key=") }
+            ?.substringAfter("=")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+    }
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -46,6 +65,11 @@ object InstagramExtractor {
     fun isInstagramUrl(url: String): Boolean {
         val lower = url.lowercase()
         return lower.contains("instagram.com") || lower.contains("instagr.am")
+    }
+
+    fun isStoryOrHighlightUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("instagram.com/s/") || lower.contains("instagram.com/stories/")
     }
 
     fun extractShortcode(rawUrl: String): String? {
@@ -70,6 +94,9 @@ object InstagramExtractor {
     }.getOrNull()
 
     fun fetchPost(rawUrl: String): InstagramPostResult? {
+        if (isStoryOrHighlightUrl(rawUrl)) {
+            return fetchStoryOrHighlight(rawUrl)
+        }
         val shortcode = extractShortcode(rawUrl) ?: return null
         // Strategy 1: Embed Captioned HTML (Cobalt requestHTML)
         fetchFromEmbed(shortcode)?.let { if (it.items.isNotEmpty()) return it }
@@ -79,6 +106,170 @@ object InstagramExtractor {
         fetchFromMobileApi(shortcode)?.let { if (it.items.isNotEmpty()) return it }
         return null
     }
+
+    private fun fetchStoryOrHighlight(rawUrl: String): InstagramPostResult {
+        val cookie = sessionCookie
+        if (cookie.isNullOrBlank()) {
+            throw IllegalStateException("Instagram login required for Stories & Highlights. Go to Settings → Instagram Account to sign in.")
+        }
+        val csrf = extractCookieValue(cookie, "csrftoken") ?: ""
+        val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull()
+        val rawStoryMediaId = uri?.getQueryParameter("story_media_id")
+        val targetMediaId = rawStoryMediaId?.substringBefore("_")?.takeIf { it.isNotBlank() }
+            ?: Regex("""instagram\.com/stories/[^/]+/([0-9]+)""").find(rawUrl)?.groupValues?.getOrNull(1)
+
+        // Strategy A: Direct media info when story_media_id is present
+        if (!targetMediaId.isNullOrBlank()) {
+            val direct = fetchMobileMediaById(targetMediaId, cookie, csrf)
+            if (direct != null && direct.items.isNotEmpty()) {
+                return direct
+            }
+        }
+
+        // Strategy B: Highlight reel_ids=highlight:<id>
+        val highlightId = decodeHighlightId(rawUrl)
+        if (!highlightId.isNullOrBlank()) {
+            val reelId = "highlight:$highlightId"
+            val encodedReel = URLEncoder.encode(reelId, "UTF-8")
+            val req = Request.Builder()
+                .url("https://i.instagram.com/api/v1/feed/reels_media/?reel_ids=$encodedReel")
+                .header("User-Agent", MOBILE_UA)
+                .header("X-IG-App-ID", "936619743392459")
+                .header("X-ASBD-ID", "129477")
+                .header("X-CSRFToken", csrf)
+                .header("Cookie", cookie)
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                if (resp.code == 401 || resp.code == 403) {
+                    throw IllegalStateException("Instagram session expired. Please sign in again in Settings → Instagram Account.")
+                }
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful || body.isBlank()) {
+                    throw IllegalStateException("Failed to fetch Instagram highlight (HTTP ${resp.code}).")
+                }
+                val json = JSONObject(body)
+                if (json.optString("message") == "login_required" || json.optBoolean("require_login", false)) {
+                    throw IllegalStateException("Instagram session expired. Please sign in again in Settings → Instagram Account.")
+                }
+                val reelObj = json.optJSONObject("reels")?.optJSONObject(reelId)
+                    ?: json.optJSONArray("reels_media")?.optJSONObject(0)
+                    ?: throw IllegalStateException("Highlight not found or inaccessible.")
+                val userObj = reelObj.optJSONObject("user")
+                val owner = userObj?.optString("username")?.takeIf { it.isNotBlank() } ?: "Instagram"
+                val title = reelObj.optString("title").takeIf { it.isNotBlank() } ?: "Highlight_$highlightId"
+                val rawItems = reelObj.optJSONArray("items") ?: JSONArray()
+
+                val parsedItems = mutableListOf<InstagramMediaItem>()
+                for (i in 0 until rawItems.length()) {
+                    val item = rawItems.optJSONObject(i) ?: continue
+                    val pk = item.optString("pk").ifBlank { item.optString("id").substringBefore("_") }
+                    if (!targetMediaId.isNullOrBlank() && pk != targetMediaId) continue
+                    extractSingleMobileMedia(item)?.let { parsedItems.add(it) }
+                }
+                if (parsedItems.isEmpty() && !targetMediaId.isNullOrBlank()) {
+                    for (i in 0 until rawItems.length()) {
+                        val item = rawItems.optJSONObject(i) ?: continue
+                        extractSingleMobileMedia(item)?.let { parsedItems.add(it) }
+                    }
+                }
+                if (parsedItems.isEmpty()) {
+                    throw IllegalStateException("No downloadable media found in this highlight.")
+                }
+                return InstagramPostResult(
+                    shortcode = targetMediaId ?: highlightId,
+                    title = title,
+                    uploader = "@$owner",
+                    thumbnail = parsedItems.first().thumbUrl,
+                    items = parsedItems
+                )
+            }
+        }
+
+        // Strategy C: Active story by username (/stories/<username>/)
+        val username = Regex("""instagram\.com/stories/([A-Za-z0-9._]+)""").find(rawUrl)?.groupValues?.getOrNull(1)
+        if (!username.isNullOrBlank() && username != "highlights") {
+            val userReq = Request.Builder()
+                .url("https://i.instagram.com/api/v1/users/web_profile_info/?username=${URLEncoder.encode(username, "UTF-8")}")
+                .header("User-Agent", MOBILE_UA)
+                .header("X-IG-App-ID", "936619743392459")
+                .header("X-CSRFToken", csrf)
+                .header("Cookie", cookie)
+                .build()
+            val userId = client.newCall(userReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val j = JSONObject(resp.body?.string().orEmpty())
+                j.optJSONObject("data")?.optJSONObject("user")?.optString("id")?.takeIf { it.isNotBlank() }
+            } ?: throw IllegalStateException("Could not resolve Instagram user @$username.")
+
+            val reelReq = Request.Builder()
+                .url("https://i.instagram.com/api/v1/feed/reels_media/?reel_ids=$userId")
+                .header("User-Agent", MOBILE_UA)
+                .header("X-IG-App-ID", "936619743392459")
+                .header("X-CSRFToken", csrf)
+                .header("Cookie", cookie)
+                .build()
+            client.newCall(reelReq).execute().use { resp ->
+                if (resp.code == 401 || resp.code == 403) {
+                    throw IllegalStateException("Instagram session expired. Please sign in again in Settings → Instagram Account.")
+                }
+                val json = JSONObject(resp.body?.string().orEmpty())
+                val reelObj = json.optJSONObject("reels")?.optJSONObject(userId)
+                    ?: json.optJSONArray("reels_media")?.optJSONObject(0)
+                    ?: throw IllegalStateException("No active stories found for @$username.")
+                val rawItems = reelObj.optJSONArray("items") ?: JSONArray()
+                val parsedItems = mutableListOf<InstagramMediaItem>()
+                for (i in 0 until rawItems.length()) {
+                    val item = rawItems.optJSONObject(i) ?: continue
+                    val pk = item.optString("pk").ifBlank { item.optString("id").substringBefore("_") }
+                    if (!targetMediaId.isNullOrBlank() && pk != targetMediaId) continue
+                    extractSingleMobileMedia(item)?.let { parsedItems.add(it) }
+                }
+                if (parsedItems.isEmpty()) {
+                    throw IllegalStateException("Story expired or unavailable for @$username.")
+                }
+                return InstagramPostResult(
+                    shortcode = targetMediaId ?: userId,
+                    title = "${username}_story",
+                    uploader = "@$username",
+                    thumbnail = parsedItems.first().thumbUrl,
+                    items = parsedItems
+                )
+            }
+        }
+
+        throw IllegalStateException("Unsupported Instagram story or highlight URL.")
+    }
+
+    private fun decodeHighlightId(rawUrl: String): String? {
+        val direct = Regex("""instagram\.com/stories/highlights/([0-9]+)""").find(rawUrl)?.groupValues?.getOrNull(1)
+        if (!direct.isNullOrBlank()) return direct
+
+        val b64 = Regex("""instagram\.com/s/([A-Za-z0-9_=-]+)""").find(rawUrl)?.groupValues?.getOrNull(1) ?: return null
+        return runCatching {
+            val normalized = b64.replace('-', '+').replace('_', '/')
+            val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+            val decoded = String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8)
+            if (decoded.startsWith("highlight:")) decoded.removePrefix("highlight:").trim() else null
+        }.getOrNull()
+    }
+
+    private fun fetchMobileMediaById(mediaId: String, cookie: String, csrf: String): InstagramPostResult? = runCatching {
+        val req = Request.Builder()
+            .url("https://i.instagram.com/api/v1/media/$mediaId/info/")
+            .header("User-Agent", MOBILE_UA)
+            .header("X-IG-App-ID", "936619743392459")
+            .header("X-ASBD-ID", "129477")
+            .header("X-CSRFToken", csrf)
+            .header("Cookie", cookie)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            val body = resp.body?.string().orEmpty()
+            val item = JSONObject(body).optJSONArray("items")?.optJSONObject(0) ?: return@runCatching null
+            parseMobileItem(mediaId, item)
+        }
+    }.getOrNull()
 
     fun downloadToFile(mediaUrl: String, target: File) {
         val req = Request.Builder()
@@ -227,12 +418,13 @@ object InstagramExtractor {
         val oembedJson = JSONObject(oembedBody)
         val mediaId = oembedJson.optString("media_id").ifBlank { return@runCatching null }
 
-        val infoReq = Request.Builder()
+        val infoReqBuilder = Request.Builder()
             .url("https://i.instagram.com/api/v1/media/$mediaId/info/")
             .header("User-Agent", MOBILE_UA)
             .header("X-IG-App-Locale", "en_US")
-            .build()
-        val infoBody = client.newCall(infoReq).execute().use { resp ->
+        sessionCookie?.let { infoReqBuilder.header("Cookie", it) }
+
+        val infoBody = client.newCall(infoReqBuilder.build()).execute().use { resp ->
             if (!resp.isSuccessful) return@runCatching null
             resp.body?.string().orEmpty()
         }

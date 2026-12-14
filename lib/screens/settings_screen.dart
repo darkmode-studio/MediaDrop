@@ -22,16 +22,44 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _ver = 'Checking...';
   bool _updating = false;
   String? _msg;
+  bool _igLoggedIn = false;
+  String _igUserId = '';
+  bool _igBusy = false;
 
   @override
   void initState() {
     super.initState();
     _loadVer();
+    _loadIgAuth();
   }
 
   Future<void> _loadVer() async {
     final v = await YtDlpService.getVersion();
     if (mounted) setState(() => _ver = v);
+  }
+
+  Future<void> _loadIgAuth() async {
+    final st = await YtDlpService.getInstagramAuthStatus();
+    if (mounted) {
+      setState(() {
+        _igLoggedIn = st['loggedIn'] == true;
+        _igUserId = (st['userId'] as String?) ?? '';
+      });
+    }
+  }
+
+  Future<void> _toggleIgLogin() async {
+    setState(() => _igBusy = true);
+    try {
+      if (_igLoggedIn) {
+        await YtDlpService.logoutInstagram();
+      } else {
+        await YtDlpService.loginInstagram();
+      }
+      await _loadIgAuth();
+    } finally {
+      if (mounted) setState(() => _igBusy = false);
+    }
   }
 
   Future<void> _update() async {
@@ -96,6 +124,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text('Instagram Account (Stories & Highlights)', style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
+                const SizedBox(height: 6),
+                Text(
+                  _igLoggedIn
+                      ? (_igUserId.isNotEmpty ? 'Connected (User ID: $_igUserId)' : 'Connected — ready for /s/ highlights & stories')
+                      : 'Not connected — sign in to download /s/ highlights & stories',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(color: _igLoggedIn ? cs.primary : cs.onSurfaceVariant),
+                ),
+                const SizedBox(height: 12),
+                FilledButton.tonalIcon(
+                  onPressed: _igBusy ? null : _toggleIgLogin,
+                  icon: _igBusy
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : Icon(_igLoggedIn ? Icons.logout_rounded : Icons.login_rounded, size: 18),
+                  label: Text(_igLoggedIn ? 'Sign out of Instagram' : 'Sign in to Instagram'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(color: cardBg, borderRadius: BorderRadius.circular(18), border: Border.all(color: border)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
                 Text('On-Device Engine (yt-dlp)', style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
                 const SizedBox(height: 6),
                 Text('Installed version: $_ver', style: Theme.of(context).textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
@@ -124,7 +178,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Text('About MediaDrop', style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
                 const SizedBox(height: 6),
                 Text(
-                  'Version 1.2.0 • Powered by Seal/youtubedl-android 0.17.3 (YouTube & video/audio) + Cobalt-inspired Instagram photo & carousel extractor.',
+                  'Version 1.2.0 • Powered by Seal/youtubedl-android 0.17.3 (YouTube & video/audio) + Cobalt-inspired Instagram photo, carousel & story/highlight extractor.',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
                 ),
               ],

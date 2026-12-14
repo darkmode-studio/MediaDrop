@@ -1,6 +1,8 @@
 package com.darkmodestudio.mediadrop
 
+import android.app.Activity
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -10,6 +12,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import com.yausername.ffmpeg.FFmpeg
@@ -29,6 +32,7 @@ class MainActivity : FlutterActivity() {
     private val progressChannelName = "com.darkmodestudio.mediadrop/ytdlp_progress"
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val igLoginRequestCode = 4091
 
     @Volatile
     private var initialized = false
@@ -36,15 +40,32 @@ class MainActivity : FlutterActivity() {
     private var lastInitError: String? = null
     private var progressSink: EventChannel.EventSink? = null
     private var pendingSharedUrl: String? = null
+    private var pendingIgLoginResult: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         captureSharedIntent(intent)
+        syncInstagramCookieFromPrefs()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         captureSharedIntent(intent)
+    }
+
+    private fun syncInstagramCookieFromPrefs() {
+        val prefs = getSharedPreferences(InstagramLoginActivity.PREFS_NAME, Context.MODE_PRIVATE)
+        InstagramExtractor.setSessionCookie(prefs.getString(InstagramLoginActivity.KEY_COOKIE, null))
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == igLoginRequestCode) {
+            syncInstagramCookieFromPrefs()
+            val cb = pendingIgLoginResult
+            pendingIgLoginResult = null
+            cb?.success(resultCode == Activity.RESULT_OK)
+        }
     }
 
     private fun captureSharedIntent(intent: Intent?) {
@@ -100,6 +121,29 @@ class MainActivity : FlutterActivity() {
                         val url = pendingSharedUrl
                         pendingSharedUrl = null
                         result.success(url)
+                    }
+                    "loginInstagram" -> {
+                        pendingIgLoginResult?.error("CANCELLED", "Another login is already in progress", null)
+                        pendingIgLoginResult = result
+                        startActivityForResult(Intent(this, InstagramLoginActivity::class.java), igLoginRequestCode)
+                    }
+                    "getInstagramAuthStatus" -> {
+                        val prefs = getSharedPreferences(InstagramLoginActivity.PREFS_NAME, Context.MODE_PRIVATE)
+                        val cookie = prefs.getString(InstagramLoginActivity.KEY_COOKIE, null)
+                        val userId = prefs.getString(InstagramLoginActivity.KEY_USER_ID, "") ?: ""
+                        result.success(
+                            hashMapOf(
+                                "loggedIn" to !cookie.isNullOrBlank(),
+                                "userId" to userId
+                            )
+                        )
+                    }
+                    "logoutInstagram" -> {
+                        getSharedPreferences(InstagramLoginActivity.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+                        CookieManager.getInstance().removeAllCookies(null)
+                        CookieManager.getInstance().flush()
+                        InstagramExtractor.setSessionCookie(null)
+                        result.success(true)
                     }
                     "getVersion" -> executor.execute {
                         try {
@@ -167,13 +211,14 @@ class MainActivity : FlutterActivity() {
                         val mode = call.argument<String>("mode") ?: "best_mp4"
                         executor.execute {
                             try {
-                                // Instagram image/carousel/video support via Cobalt-style extractor
+                                // Instagram image/carousel/story/highlight/video support via Cobalt-style extractor
                                 if (InstagramExtractor.isInstagramUrl(url) && mode != "audio_mp3") {
                                     emitProgress(5.0, 0L, "Extracting Instagram media...")
                                     val ig = InstagramExtractor.fetchPost(url)
                                     if (ig != null && ig.items.isNotEmpty()) {
                                         val hasImages = ig.items.any { !it.isVideo }
-                                        if (hasImages || mode == "photo" || ig.items.size > 1) {
+                                        val isStory = InstagramExtractor.isStoryOrHighlightUrl(url)
+                                        if (hasImages || mode == "photo" || ig.items.size > 1 || isStory) {
                                             val workDir = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "ig_${System.currentTimeMillis()}")
                                             workDir.mkdirs()
                                             val savedFiles = mutableListOf<HashMap<String, Any?>>()

@@ -79,6 +79,34 @@ class YtDlpService {
     }
   }
 
+  static Future<bool> loginInstagram() async {
+    try {
+      return (await _channel.invokeMethod<bool>('loginInstagram')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<Map<String, dynamic>> getInstagramAuthStatus() async {
+    try {
+      final res = await _channel.invokeMethod<Map<dynamic, dynamic>>('getInstagramAuthStatus');
+      return {
+        'loggedIn': res?['loggedIn'] == true,
+        'userId': (res?['userId'] as String?) ?? '',
+      };
+    } catch (_) {
+      return {'loggedIn': false, 'userId': ''};
+    }
+  }
+
+  static Future<bool> logoutInstagram() async {
+    try {
+      return (await _channel.invokeMethod<bool>('logoutInstagram')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<String> getVersion() async {
     try {
       return (await _channel.invokeMethod<String>('getVersion')) ?? 'Unknown';

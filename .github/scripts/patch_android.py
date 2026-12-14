@@ -5,11 +5,11 @@ PROGUARD_RULES = """# Seal / YTDLnis proven rules (avoid obfuscation issues with
 
 # Keep Flutter engine & plugins
 -keep class io.flutter.app.** { *; }
--keep class io.flutter.plugin.** { *; }
--keep class io.flutter.util.** { *; }
--keep class io.flutter.view.** { *; }
--keep class io.flutter.** { *; }
--keep class io.flutter.plugins.** { *; }
+-keep class io.flutter.plugin.**  { *; }
+-keep class io.flutter.util.**  { *; }
+-keep class io.flutter.view.**  { *; }
+-keep class io.flutter.**  { *; }
+-keep class io.flutter.plugins.**  { *; }
 
 # Keep MediaDrop native bridge & Instagram extractor
 -keep class com.darkmodestudio.mediadrop.** { *; }
@@ -18,7 +18,7 @@ PROGUARD_RULES = """# Seal / YTDLnis proven rules (avoid obfuscation issues with
 -keep class com.yausername.** { *; }
 -keep class org.apache.commons.compress.archivers.zip.** { *; }
 -dontwarn com.yausername.**
--dontwarn org.apache.commons.**
+-dontwarn org.apache.commons.compress.**
 
 # OkHttp / Okio for Instagram extractor
 -dontwarn okhttp3.**
@@ -100,6 +100,7 @@ def overlay():
     os.makedirs("android/app/src/main/res/values", exist_ok=True)
     shutil.copy("android_custom/MainActivity.kt", "android/app/src/main/kotlin/com/darkmodestudio/mediadrop/MainActivity.kt")
     shutil.copy("android_custom/InstagramExtractor.kt", "android/app/src/main/kotlin/com/darkmodestudio/mediadrop/InstagramExtractor.kt")
+    shutil.copy("android_custom/InstagramLoginActivity.kt", "android/app/src/main/kotlin/com/darkmodestudio/mediadrop/InstagramLoginActivity.kt")
     shutil.copy("android_custom/AndroidManifest.xml", "android/app/src/main/AndroidManifest.xml")
     shutil.copy("android_custom/file_paths.xml", "android/app/src/main/res/xml/file_paths.xml")
     shutil.copy("android_custom/ic_launcher_foreground.xml", "android/app/src/main/res/drawable/ic_launcher_foreground.xml")
