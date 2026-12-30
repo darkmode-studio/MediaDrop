@@ -32,6 +32,8 @@ class DownloadOutcome {
   final String platform;
   final String thumbnail;
   final String format;
+  final bool hasPhoto;
+  final bool hasVideo;
   final List<SavedMediaItem> files;
   const DownloadOutcome({
     required this.filePath,
@@ -41,6 +43,8 @@ class DownloadOutcome {
     required this.platform,
     required this.thumbnail,
     required this.format,
+    this.hasPhoto = false,
+    this.hasVideo = false,
     required this.files,
   });
 }
@@ -149,6 +153,8 @@ class YtDlpService {
       platform: (map['platform'] as String?) ?? 'Media',
       thumbnail: (map['thumbnail'] as String?) ?? '',
       format: primaryFormat,
+      hasPhoto: map['hasPhoto'] == true || primaryFormat == 'Photo',
+      hasVideo: map['hasVideo'] == true || (primaryFormat != 'Photo'),
       files: parsedFiles.isNotEmpty
           ? parsedFiles
           : [
@@ -165,6 +171,14 @@ class YtDlpService {
 
   static Future<String> updateYtDlp() async {
     return (await _channel.invokeMethod<String>('updateYtDlp')) ?? 'Update check finished';
+  }
+
+  static Future<bool> cancelDownload() async {
+    try {
+      return (await _channel.invokeMethod<bool>('cancelDownload')) ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 
   static Future<bool> openFile(String path) async {

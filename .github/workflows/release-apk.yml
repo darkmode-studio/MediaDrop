@@ -47,27 +47,28 @@ jobs:
       - name: Prepare Release APK artifact
         run: |
           mkdir -p release_out
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk release_out/MediaDrop-v1.2.0-arm64-v8a-release.apk
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk release_out/MediaDrop-v1.2.1-arm64-v8a-release.apk
           ls -lh release_out/
 
       - name: Upload APK workflow artifact
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: MediaDrop-v1.2.0-arm64-v8a-release
-          path: release_out/MediaDrop-v1.2.0-arm64-v8a-release.apk
+          name: MediaDrop-v1.2.1-arm64-v8a-release
+          path: release_out/MediaDrop-v1.2.1-arm64-v8a-release.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.2.0
-          name: MediaDrop v1.2.0
+          tag_name: v1.2.1
+          name: MediaDrop v1.2.1
           body: |
-            ## MediaDrop v1.2.0 (`arm64-v8a`)
-            - **Startup Crash Fix**: Fixed R8 stripping `org.apache.commons.compress.archivers.zip.**` & `com.yausername.**` (using proven rules from `JunkFood02/Seal` & `deniscerri/ytdlnis`), upgraded `youtubedl-android` from `0.16.0` to `0.17.3`, removed `--obfuscate`, and guarded native initialization with `catch (Throwable)`
-            - **Instagram Photos & Carousels**: Added native `InstagramExtractor` (modeled on `imputnet/cobalt`'s HTML embed -> Web GraphQL -> Mobile oEmbed/API pipeline) to download single Instagram photos, multi-image carousels, and Reels directly into `Pictures/MediaDrop` & `Downloads/MediaDrop`
-            - **YouTube & Video/Audio**: Powered by `youtubedl-android:0.17.3` + `FFmpeg` for Best MP4, 720p MP4, and Audio MP3
-          files: release_out/MediaDrop-v1.2.0-arm64-v8a-release.apk
+            ## MediaDrop v1.2.1 (`arm64-v8a`)
+            - **MediaStore & Storage Fixes**: Report actual `MediaStore` save errors, delete orphan `IS_PENDING` rows on failure, avoid overwriting older History entries with collision-safe filenames, and clean up temp `workDir` in `finally`
+            - **Direct Instagram Video Reels**: Route single Instagram video/Reel downloads through `InstagramExtractor` directly instead of discarding the extracted URL
+            - **Instagram Login & Extractor Fixes**: Preserve `sessionid` from `i.instagram.com` cookies, add feedback when tapping Done before sign-in completes, add Android 15/16 edge-to-edge window insets, support `instagr.am` short links, add `X-ASBD-ID` header on active story lookups, and fail clearly when a requested highlight item is missing
+            - **UI & Stability Fixes**: Clear stale `_preview` metadata on shared/auto-pasted/edited links, strip trailing punctuation from shared URLs, clean `PlatformException` error text, show accurate folder labels for mixed carousels, remove synchronous disk I/O from History scrolling, add bounded thread pool + `cancelDownload` support, check `file.exists()` in `openFile`, narrow `file_paths.xml`, and disable global cleartext traffic
+          files: release_out/MediaDrop-v1.2.1-arm64-v8a-release.apk
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

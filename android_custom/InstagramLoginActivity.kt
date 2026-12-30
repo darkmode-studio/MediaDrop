@@ -15,6 +15,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 
 class InstagramLoginActivity : Activity() {
     private lateinit var webView: WebView
@@ -26,6 +27,7 @@ class InstagramLoginActivity : Activity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            fitsSystemWindows = true
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -51,8 +53,11 @@ class InstagramLoginActivity : Activity() {
             text = "Done"
             setOnClickListener {
                 if (!checkAndSaveCookies(forceFinish = true)) {
-                    setResult(Activity.RESULT_CANCELED)
-                    finish()
+                    Toast.makeText(
+                        this@InstagramLoginActivity,
+                        "Session not found yet — finish signing in first.",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
         }
@@ -111,11 +116,12 @@ class InstagramLoginActivity : Activity() {
         val combined = listOf(rawWeb, rawApi).filter { it.isNotBlank() }.joinToString("; ")
         val sessionId = extractCookie(combined, "sessionid")
         if (!sessionId.isNullOrBlank()) {
+            val cookieToSave = if (!extractCookie(rawWeb, "sessionid").isNullOrBlank()) rawWeb else combined
             val userId = extractCookie(combined, "ds_user_id") ?: ""
             val csrf = extractCookie(combined, "csrftoken") ?: ""
             cm.flush()
             getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                .putString(KEY_COOKIE, rawWeb.ifBlank { combined })
+                .putString(KEY_COOKIE, cookieToSave)
                 .putString(KEY_USER_ID, userId)
                 .putString(KEY_CSRF, csrf)
                 .apply()

@@ -15,6 +15,7 @@ class HistoryScreen extends StatefulWidget {
 
 class _HistoryScreenState extends State<HistoryScreen> {
   List<DownloadRecord> _items = [];
+  Map<String, bool> _fileExists = {};
   bool _loading = true;
   String _query = '';
   String _filter = 'All';
@@ -33,9 +34,18 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   Future<void> _load() async {
     final rows = await HistoryDb.listAll();
+    final checks = <String, bool>{};
+    await Future.wait(rows.map((r) async {
+      if (r.filePath.isEmpty) {
+        checks[r.filePath] = false;
+      } else {
+        checks[r.filePath] = await File(r.filePath).exists();
+      }
+    }));
     if (mounted) {
       setState(() {
         _items = rows;
+        _fileExists = checks;
         _loading = false;
       });
     }
@@ -153,7 +163,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         separatorBuilder: (_, __) => const SizedBox(height: 10),
                         itemBuilder: (context, i) {
                           final item = visible[i];
-                          final exists = item.filePath.isNotEmpty && File(item.filePath).existsSync();
+                          final exists = item.filePath.isNotEmpty && (_fileExists[item.filePath] ?? false);
                           final icon = item.format == 'MP3'
                               ? Icons.music_note_rounded
                               : (item.format == 'Photo' ? Icons.image_rounded : Icons.video_file_rounded);

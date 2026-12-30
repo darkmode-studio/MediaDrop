@@ -74,12 +74,12 @@ object InstagramExtractor {
 
     fun extractShortcode(rawUrl: String): String? {
         var resolved = rawUrl.trim()
-        val shareMatch = Regex("""instagram\.com/share/([A-Za-z0-9_-]+)""").find(resolved)
+        val shareMatch = Regex("""(?:instagram\.com|instagr\.am)/share/([A-Za-z0-9_-]+)""").find(resolved)
         if (shareMatch != null) {
             val shareId = shareMatch.groupValues[1]
             resolved = resolveShareRedirect("https://www.instagram.com/share/$shareId/") ?: resolved
         }
-        val match = Regex("""instagram\.com/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)""").find(resolved)
+        val match = Regex("""(?:instagram\.com|instagr\.am)/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)""").find(resolved)
         return match?.groupValues?.getOrNull(1)
     }
 
@@ -168,10 +168,7 @@ object InstagramExtractor {
                     extractSingleMobileMedia(item)?.let { parsedItems.add(it) }
                 }
                 if (parsedItems.isEmpty() && !targetMediaId.isNullOrBlank()) {
-                    for (i in 0 until rawItems.length()) {
-                        val item = rawItems.optJSONObject(i) ?: continue
-                        extractSingleMobileMedia(item)?.let { parsedItems.add(it) }
-                    }
+                    throw IllegalStateException("The requested highlight item was not found or is no longer available.")
                 }
                 if (parsedItems.isEmpty()) {
                     throw IllegalStateException("No downloadable media found in this highlight.")
@@ -193,6 +190,7 @@ object InstagramExtractor {
                 .url("https://i.instagram.com/api/v1/users/web_profile_info/?username=${URLEncoder.encode(username, "UTF-8")}")
                 .header("User-Agent", MOBILE_UA)
                 .header("X-IG-App-ID", "936619743392459")
+                .header("X-ASBD-ID", "129477")
                 .header("X-CSRFToken", csrf)
                 .header("Cookie", cookie)
                 .build()

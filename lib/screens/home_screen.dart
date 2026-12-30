@@ -71,6 +71,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (url != null && mounted) {
       setState(() {
         _urlCtrl.text = url;
+        _preview = null;
         _error = null;
         _lastSaved = null;
       });
@@ -85,6 +86,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (mounted) {
         setState(() {
           _urlCtrl.text = url;
+          _preview = null;
           _error = null;
           _lastSaved = null;
         });
@@ -105,7 +107,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
-  String? _extractUrl(String s) => RegExp(r'https?://[^\s]+').firstMatch(s)?.group(0);
+  String? _extractUrl(String s) {
+    final raw = RegExp(r'https?://[^\s]+').firstMatch(s)?.group(0);
+    if (raw == null) return null;
+    return raw.replaceFirst(RegExp(r'[\)\].,!?"\'\;:]+$'), '');
+  }
 
   String _platform(String url) {
     final u = url.toLowerCase();
@@ -132,8 +138,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final info = await YtDlpService.fetchInfo(url);
       if (mounted) setState(() => _preview = info);
+    } on PlatformException catch (e) {
+      if (mounted) setState(() => _error = e.message ?? e.code);
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString().replaceFirst('PlatformException(', ''));
+      if (mounted) setState(() => _error = e.toString());
     } finally {
       if (mounted) setState(() => _fetching = false);
     }
@@ -170,8 +178,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       widget.onDownloadCompleted();
       if (mounted) {
         final count = out.files.length;
-        final isImg = out.format == 'Photo';
-        final folderLabel = isImg ? 'Pictures/MediaDrop' : 'Downloads/MediaDrop';
+        final folderLabel = (out.hasPhoto && out.hasVideo)
+            ? 'Pictures/MediaDrop & Downloads/MediaDrop'
+            : (out.hasPhoto ? 'Pictures/MediaDrop' : 'Downloads/MediaDrop');
         setState(() {
           _progress = 1.0;
           _status = count > 1 ? 'Saved $count items to $folderLabel' : 'Saved to $folderLabel';
@@ -189,8 +198,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ));
       }
+    } on PlatformException catch (e) {
+      if (mounted) setState(() => _error = e.message ?? e.code);
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString().replaceFirst('PlatformException(', ''));
+      if (mounted) setState(() => _error = e.toString());
     } finally {
       if (mounted) setState(() => _downloading = false);
     }
@@ -243,7 +254,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
-                  'v1.2.0',
+                  'v1.2.1',
                   style: TextStyle(
                     color: cs.onPrimaryContainer,
                     fontSize: 12,
@@ -280,6 +291,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 TextField(
                   controller: _urlCtrl,
                   onChanged: (_) => setState(() {
+                    _preview = null;
                     _error = null;
                     _lastSaved = null;
                   }),
