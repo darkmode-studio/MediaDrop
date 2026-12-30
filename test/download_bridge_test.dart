@@ -5,7 +5,8 @@ import 'package:mediadrop/services/ytdlp_service.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('com.darkmodestudio.mediadrop/ytdlp');
-  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
   test('denying storage prevents the download from starting', () async {
@@ -32,8 +33,14 @@ void main() {
         ],
       };
     });
-    final result = await YtDlpService.download(url: 'https://instagram.com/p/a/', mode: 'photo');
+    final result = await YtDlpService.download(
+      url: 'https://instagram.com/p/a/',
+      mode: 'photo',
+    );
     expect(result.failedCount, 1);
-    expect(result.files.map((file) => file.filePath), ['/photos/a.jpg', '/photos/a (1).jpg']);
+    expect(result.files.map((file) => file.filePath), [
+      '/photos/a.jpg',
+      '/photos/a (1).jpg',
+    ]);
   });
 }
