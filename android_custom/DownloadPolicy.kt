@@ -15,6 +15,10 @@ object DownloadPolicy {
         return listOf("instagram.com", "instagr.am").any { host == it || host.endsWith(".$it") }
     }
 
+    fun reelVideo(url: String, mode: String): Boolean =
+        mode in setOf("best_mp4", "hd_720") && instagram(url) &&
+            Regex("/reels?/[A-Za-z0-9_-]+/?").matches(URI(url).path.orEmpty())
+
     // Reserve the destination atomically, including on legacy public storage.
     fun copyUnique(source: File, dir: File, name: String): File {
         if (!source.isFile || source.length() == 0L) throw IOException("Empty media file")

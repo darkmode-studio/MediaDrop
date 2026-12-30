@@ -92,17 +92,23 @@ object InstagramExtractor {
         }
     }.getOrNull()
 
-    fun fetchPost(rawUrl: String): InstagramPostResult? {
+    fun fetchPost(rawUrl: String, videoOnly: Boolean = false): InstagramPostResult? {
         if (isStoryOrHighlightUrl(rawUrl)) {
             return fetchStoryOrHighlight(rawUrl)
         }
         val shortcode = extractShortcode(rawUrl) ?: return null
+        fun usable(post: InstagramPostResult): InstagramPostResult? {
+            if (!videoOnly) return post.takeIf { it.items.isNotEmpty() }
+            val video = post.items.firstOrNull { it.isVideo && it.url.startsWith("https://") }
+                ?: return null
+            return post.copy(items = listOf(video))
+        }
         // Strategy 1: Embed Captioned HTML (Cobalt requestHTML)
-        fetchFromEmbed(shortcode)?.let { if (it.items.isNotEmpty()) return it }
+        fetchFromEmbed(shortcode)?.let(::usable)?.let { return it }
         // Strategy 2: Web GraphQL (Cobalt requestGQL)
-        fetchFromGraphQl(shortcode)?.let { if (it.items.isNotEmpty()) return it }
+        fetchFromGraphQl(shortcode)?.let(::usable)?.let { return it }
         // Strategy 3: oEmbed + Mobile Media API (Cobalt getMediaId + requestMobileApi)
-        fetchFromMobileApi(shortcode)?.let { if (it.items.isNotEmpty()) return it }
+        fetchFromMobileApi(shortcode)?.let(::usable)?.let { return it }
         return null
     }
 

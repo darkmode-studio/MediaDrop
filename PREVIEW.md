@@ -16,3 +16,9 @@ The verification workflow builds an ARM64 preview with a separate application ID
 3. On Android 7–9 deny storage permission, then retry with permission granted. On newer systems check that an export failure leaves no pending media item.
 4. Interrupt a mixed carousel, compare successful history rows with actual files, and check both Pictures/MediaDrop and Download/MediaDrop.
 5. Exercise a link with no eligible 720p MP4. Expect an error instead of a higher-resolution fallback.
+
+## Preview 2 (build 6)
+
+For a Reel in Best MP4 mode, try the direct video first. Ignore cover-only results and retry with yt-dlp when the direct transfer fails. Android must find a video track with a sample before exporting a Reel. The 720p option continues to use the capped selector.
+
+On device, try https://www.instagram.com/reel/DhOBL-7BDc8/ with Best MP4, open the saved file, check audio and playback, and verify that no cover image appears as a successful video. Repeat with a restricted Reel and check that an access failure adds no history entry.

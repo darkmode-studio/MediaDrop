@@ -53,6 +53,21 @@ class MainActivity : FlutterActivity() {
         captureSharedIntent(intent)
     }
 
+    private fun checkReel(file: File) {
+        val extractor = android.media.MediaExtractor()
+        try {
+            extractor.setDataSource(file.absolutePath)
+            val video = (0 until extractor.trackCount).firstOrNull {
+                extractor.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)
+                    ?.startsWith("video/") == true
+            } ?: throw IOException("No video track in Reel")
+            extractor.selectTrack(video)
+            if (extractor.sampleTime < 0) throw IOException("Empty Reel")
+        } finally {
+            extractor.release()
+        }
+    }
+
     private fun syncInstagramCookieFromPrefs() {
         val prefs = getSharedPreferences(InstagramLoginActivity.PREFS_NAME, Context.MODE_PRIVATE)
         InstagramExtractor.setSessionCookie(prefs.getString(InstagramLoginActivity.KEY_COOKIE, null))
@@ -220,6 +235,7 @@ class MainActivity : FlutterActivity() {
                     "download" -> {
                         val url = call.argument<String>("url") ?: ""
                         val mode = call.argument<String>("mode") ?: "best_mp4"
+                        val reel = DownloadPolicy.reelVideo(url, mode)
                         executor.execute {
                             var temporary: File? = null
                             fun staging(): File {
@@ -232,23 +248,31 @@ class MainActivity : FlutterActivity() {
                             }
                             try {
                                 // Instagram image/carousel/story/highlight/video support via Cobalt-style extractor
-                                if (InstagramExtractor.isInstagramUrl(url) && mode != "audio_mp3") {
+                                if (InstagramExtractor.isInstagramUrl(url) && mode != "audio_mp3" && !(reel && mode == "hd_720")) {
                                     emitProgress(5.0, 0L, "Extracting Instagram media...")
-                                    val ig = InstagramExtractor.fetchPost(url)
+                                    val ig = InstagramExtractor.fetchPost(url, videoOnly = reel)
                                     if (ig != null && ig.items.isNotEmpty()) {
                                         val hasImages = ig.items.any { !it.isVideo }
                                         val isStory = InstagramExtractor.isStoryOrHighlightUrl(url)
-                                        if (hasImages || mode == "photo" || ig.items.size > 1 || isStory) {
+                                        if (reel || hasImages || mode == "photo" || ig.items.size > 1 || isStory) {
                                             val workDir = staging()
                                             val savedFiles = mutableListOf<HashMap<String, Any?>>()
                                             val total = ig.items.size
                                             var failures = 0
+                                            var retryReel = false
                                             ig.items.forEachIndexed { idx, item ->
                                                 try {
                                                     val ext = if (item.isVideo) "mp4" else "jpg"
                                                     val tempFile = File(workDir, "Instagram_${ig.shortcode}_${idx + 1}.$ext")
                                                     emitProgress(((idx) * 100.0) / total, 0L, "Downloading item ${idx + 1}/$total...")
-                                                    InstagramExtractor.downloadToFile(item.url, tempFile)
+                                                    try {
+                                                        InstagramExtractor.downloadToFile(item.url, tempFile)
+                                                        if (reel) checkReel(tempFile)
+                                                    } catch (e: Exception) {
+                                                        if (!reel) throw e
+                                                        retryReel = true
+                                                        return@forEachIndexed
+                                                    }
                                                     val exported = exportToPublicMedia(tempFile, isImage = !item.isVideo)
                                                     savedFiles.add(
                                                         hashMapOf(
@@ -266,21 +290,25 @@ class MainActivity : FlutterActivity() {
                                                 }
                                                 emitProgress(((idx + 1) * 100.0) / total, 0L, "Saved ${savedFiles.size}/$total")
                                             }
-                                            val first = savedFiles.firstOrNull() ?: throw IOException("No items could be saved. Check storage and connection.")
-                                            mainHandler.post {
-                                                result.success(hashMapOf<String, Any?>(
-                                                    "filePath" to first["filePath"],
-                                                    "displayName" to first["displayName"],
-                                                    "fileSizeBytes" to first["fileSizeBytes"],
-                                                    "title" to ig.title,
-                                                    "platform" to "Instagram",
-                                                    "thumbnail" to ig.thumbnail,
-                                                    "format" to first["format"],
-                                                    "failedCount" to failures,
-                                                    "files" to savedFiles
-                                                ))
+                                            if (retryReel) {
+                                                workDir.deleteRecursively()
+                                            } else {
+                                                val first = savedFiles.firstOrNull() ?: throw IOException("No items could be saved. Check storage and connection.")
+                                                mainHandler.post {
+                                                    result.success(hashMapOf<String, Any?>(
+                                                        "filePath" to first["filePath"],
+                                                        "displayName" to first["displayName"],
+                                                        "fileSizeBytes" to first["fileSizeBytes"],
+                                                        "title" to ig.title,
+                                                        "platform" to "Instagram",
+                                                        "thumbnail" to ig.thumbnail,
+                                                        "format" to first["format"],
+                                                        "failedCount" to failures,
+                                                        "files" to savedFiles
+                                                    ))
+                                                }
+                                                return@execute
                                             }
-                                            return@execute
                                         }
                                     }
                                 }
@@ -327,6 +355,7 @@ class MainActivity : FlutterActivity() {
                                     ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
                                     ?.maxByOrNull { it.length() }
                                     ?: throw IllegalStateException("No output media file produced.")
+                                if (reel) checkReel(out)
                                 val isImg = out.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp")
                                 val saved = exportToPublicMedia(out, isImage = isImg)
                                 val fmt = when {
@@ -356,7 +385,13 @@ class MainActivity : FlutterActivity() {
                                     ))
                                 }
                             } catch (t: Throwable) {
-                                mainHandler.post { result.error("DOWNLOAD_ERROR", t.message ?: "Download failed", null) }
+                                val message = t.message ?: "Download failed"
+                                val restricted = reel && listOf("login required", "rate-limit", "login page")
+                                    .any { message.contains(it, ignoreCase = true) }
+                                val reason = if (restricted)
+                                    "Instagram limited access to this Reel. Check the link in Instagram, sign in from MediaDrop Settings, or retry later."
+                                else message
+                                mainHandler.post { result.error("DOWNLOAD_ERROR", reason, null) }
                             } finally {
                                 runCatching { temporary?.deleteRecursively() }
                             }

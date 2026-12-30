@@ -7,6 +7,13 @@ fun main() {
     check(!DownloadPolicy.instagram("https://notinstagram.com/p/no"))
     check(!DownloadPolicy.instagram("https://example.com/instagram.com/"))
     check(DownloadPolicy.HD.split("/").all { it.contains("height<=720") && it.contains("ext=mp4") })
+    val reel = "https://www.instagram.com/reel/DhOBL-7BDc8/?cnvx=MXh5OHcwc2dwdWRpYQ=="
+    check(DownloadPolicy.reelVideo(reel, "best_mp4"))
+    check(DownloadPolicy.reelVideo(reel, "hd_720"))
+    check(!DownloadPolicy.reelVideo(reel, "photo"))
+    check(!DownloadPolicy.reelVideo(reel, "audio_mp3"))
+    check(!DownloadPolicy.reelVideo(reel.replace("/reel/", "/p/"), "best_mp4"))
+    check(!DownloadPolicy.reelVideo(reel.replace("www.instagram", "fakeinstagram"), "best_mp4"))
     val root = Files.createTempDirectory("mediadrop").toFile()
     try {
         val src = File(root, "source")
