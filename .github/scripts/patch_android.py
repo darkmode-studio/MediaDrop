@@ -98,6 +98,7 @@ def overlay():
     os.makedirs("android/app/src/main/res/drawable", exist_ok=True)
     os.makedirs("android/app/src/main/res/mipmap-anydpi-v26", exist_ok=True)
     os.makedirs("android/app/src/main/res/values", exist_ok=True)
+    shutil.copy("android_custom/DownloadPolicy.kt", "android/app/src/main/kotlin/com/darkmodestudio/mediadrop/DownloadPolicy.kt")
     shutil.copy("android_custom/MainActivity.kt", "android/app/src/main/kotlin/com/darkmodestudio/mediadrop/MainActivity.kt")
     shutil.copy("android_custom/InstagramExtractor.kt", "android/app/src/main/kotlin/com/darkmodestudio/mediadrop/InstagramExtractor.kt")
     shutil.copy("android_custom/InstagramLoginActivity.kt", "android/app/src/main/kotlin/com/darkmodestudio/mediadrop/InstagramLoginActivity.kt")

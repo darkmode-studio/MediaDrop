@@ -33,6 +33,7 @@ class DownloadOutcome {
   final String thumbnail;
   final String format;
   final List<SavedMediaItem> files;
+  final int failedCount;
   const DownloadOutcome({
     required this.filePath,
     required this.displayName,
@@ -42,6 +43,7 @@ class DownloadOutcome {
     required this.thumbnail,
     required this.format,
     required this.files,
+    this.failedCount = 0,
   });
 }
 
@@ -122,6 +124,9 @@ class YtDlpService {
   }
 
   static Future<DownloadOutcome> download({required String url, required String mode}) async {
+    if (await _channel.invokeMethod<bool>('ensureStorage') != true) {
+      throw PlatformException(code: 'PERMISSION', message: 'Allow storage access to save downloads.');
+    }
     final map = await _channel.invokeMethod<Map<dynamic, dynamic>>('download', {'url': url, 'mode': mode});
     if (map == null) throw Exception('Download failed without output.');
     final rawFiles = (map['files'] as List<dynamic>?) ?? const [];
@@ -149,6 +154,7 @@ class YtDlpService {
       platform: (map['platform'] as String?) ?? 'Media',
       thumbnail: (map['thumbnail'] as String?) ?? '',
       format: primaryFormat,
+      failedCount: (map['failedCount'] as num?)?.toInt() ?? 0,
       files: parsedFiles.isNotEmpty
           ? parsedFiles
           : [

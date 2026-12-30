@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/media_item.dart';
+import '../services/link_input.dart';
 import '../services/history_db.dart';
 import '../services/ytdlp_service.dart';
 
@@ -57,60 +58,57 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  int _inputEpoch = 0;
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _checkShared();
-      if (widget.autoPasteEnabled) _tryAutoPaste();
+    if (state == AppLifecycleState.resumed) _checkShared(allowClipboard: true);
+  }
+
+  void _changed() {
+    _inputEpoch++;
+    _preview = null;
+    _lastSaved = null;
+    _error = null;
+    if (!_downloading) {
+      _status = '';
+      _progress = 0;
     }
   }
 
-  Future<void> _checkShared() async {
-    final shared = await YtDlpService.getSharedUrl();
-    final url = shared != null ? _extractUrl(shared) : null;
-    if (url != null && mounted) {
+  Future<void> _checkShared({bool allowClipboard = false}) async {
+    final epoch = _inputEpoch;
+    final shared = extractLink(await YtDlpService.getSharedUrl() ?? '');
+    if (!mounted || epoch != _inputEpoch) return;
+    if (shared != null) {
       setState(() {
-        _urlCtrl.text = url;
-        _error = null;
-        _lastSaved = null;
+        _changed();
+        _urlCtrl.text = shared;
       });
+    } else if (allowClipboard && widget.autoPasteEnabled && !_downloading &&
+        !_fetching && _urlCtrl.text.trim().isEmpty) {
+      await _paste(automatic: true);
     }
   }
 
-  Future<void> _tryAutoPaste() async {
+  Future<void> _paste({bool automatic = false}) async {
+    final epoch = _inputEpoch;
     final data = await Clipboard.getData(Clipboard.kTextPlain);
-    final url = _extractUrl((data?.text ?? '').trim());
-    if (url != null && url != _lastAuto && url != _urlCtrl.text.trim()) {
-      _lastAuto = url;
-      if (mounted) {
-        setState(() {
-          _urlCtrl.text = url;
-          _error = null;
-          _lastSaved = null;
-        });
-      }
-    }
-  }
-
-  Future<void> _paste() async {
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted || epoch != _inputEpoch) return;
     final raw = (data?.text ?? '').trim();
-    final url = _extractUrl(raw) ?? raw;
-    if (url.isEmpty) return;
+    final url = extractLink(raw) ?? (automatic ? '' : raw);
+    if (url.isEmpty || (automatic && url == _lastAuto)) return;
+    if (automatic) _lastAuto = url;
     setState(() {
+      _changed();
       _urlCtrl.text = url;
-      _error = null;
-      _preview = null;
-      _lastSaved = null;
     });
   }
 
-  String? _extractUrl(String s) => RegExp(r'https?://[^\s]+').firstMatch(s)?.group(0);
-
   String _platform(String url) {
-    final u = url.toLowerCase();
+    final u = Uri.tryParse(extractLink(url) ?? '')?.host.toLowerCase() ?? '';
     if (u.contains('tiktok')) return 'TikTok';
-    if (u.contains('instagram') || u.contains('instagr.am')) return 'Instagram';
+    if (isInstagramLink(url)) return 'Instagram';
     if (u.contains('facebook') || u.contains('fb.watch')) return 'Facebook';
     if (u.contains('youtube') || u.contains('youtu.be')) return 'YouTube';
     if (u.contains('x.com') || u.contains('twitter.com')) return 'X / Twitter';
@@ -118,7 +116,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _fetchInfo() async {
-    final url = _extractUrl(_urlCtrl.text.trim());
+    final url = extractLink(_urlCtrl.text.trim());
     if (url == null) {
       setState(() => _error = 'Please paste a valid http:// or https:// link.');
       return;
@@ -129,22 +127,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _error = null;
       _preview = null;
     });
+    final epoch = _inputEpoch;
     try {
       final info = await YtDlpService.fetchInfo(url);
-      if (mounted) setState(() => _preview = info);
+      if (mounted && epoch == _inputEpoch) setState(() => _preview = info);
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString().replaceFirst('PlatformException(', ''));
+      if (mounted && epoch == _inputEpoch) setState(() => _error = e.toString().replaceFirst('PlatformException(', ''));
     } finally {
       if (mounted) setState(() => _fetching = false);
     }
   }
 
   Future<void> _download() async {
-    final url = _extractUrl(_urlCtrl.text.trim());
+    final url = extractLink(_urlCtrl.text.trim());
     if (url == null) {
       setState(() => _error = 'Please paste a valid media link first.');
       return;
     }
+    if (_mode == 'photo' && !isInstagramLink(url)) {
+      setState(() => _error = 'Choose IG Photos only for Instagram links.');
+      return;
+    }
+    final preview = _preview?.url == url ? _preview : null;
+    final epoch = _inputEpoch;
     FocusScope.of(context).unfocus();
     setState(() {
       _downloading = true;
@@ -155,31 +160,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
     try {
       final out = await YtDlpService.download(url: url, mode: _mode);
+      var historyErrors = 0;
       for (final saved in out.files) {
-        await HistoryDb.insert(DownloadRecord(
-          title: saved.title.isNotEmpty ? saved.title : (_preview?.title ?? out.title),
-          sourceUrl: url,
-          filePath: saved.filePath,
-          platform: _preview?.platform ?? out.platform,
-          format: saved.format,
-          thumbnail: _preview?.thumbnail ?? out.thumbnail,
-          fileSizeBytes: saved.fileSizeBytes,
-          createdAt: DateTime.now().millisecondsSinceEpoch,
-        ));
+        try {
+          await HistoryDb.insert(DownloadRecord(
+            title: saved.title.isNotEmpty ? saved.title : (preview?.title ?? out.title),
+            sourceUrl: url,
+            filePath: saved.filePath,
+            platform: preview?.platform ?? out.platform,
+            format: saved.format,
+            thumbnail: preview?.thumbnail ?? out.thumbnail,
+            fileSizeBytes: saved.fileSizeBytes,
+            createdAt: DateTime.now().millisecondsSinceEpoch,
+          ));
+        } catch (_) {
+          historyErrors++;
+        }
       }
-      widget.onDownloadCompleted();
       if (mounted) {
+        widget.onDownloadCompleted();
         final count = out.files.length;
-        final isImg = out.format == 'Photo';
-        final folderLabel = isImg ? 'Pictures/MediaDrop' : 'Downloads/MediaDrop';
+        final status = saveSummary(out.files.map((f) => f.format), out.failedCount, historyErrors);
         setState(() {
-          _progress = 1.0;
-          _status = count > 1 ? 'Saved $count items to $folderLabel' : 'Saved to $folderLabel';
-          _lastSaved = out;
+          _progress = out.failedCount == 0 ? 1 : count / (count + out.failedCount);
+          _status = status;
+          if (epoch == _inputEpoch) _lastSaved = out;
         });
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           behavior: SnackBarBehavior.floating,
-          content: Text(count > 1 ? 'Saved $count items (${out.displayName}...)' : 'Saved: ${out.displayName}'),
+          content: Text(status),
           action: SnackBarAction(
             label: 'Share',
             onPressed: () {
@@ -190,7 +199,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ));
       }
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString().replaceFirst('PlatformException(', ''));
+      if (mounted) {
+        setState(() {
+          _status = '';
+          _progress = 0;
+          _error = e is PlatformException ? (e.message ?? 'Download failed') : e.toString();
+        });
+      }
     } finally {
       if (mounted) setState(() => _downloading = false);
     }
@@ -203,7 +218,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final cardBg = isDark ? const Color(0xFF1A202C) : Colors.white;
     final border = isDark ? const Color(0xFF2B3445) : const Color(0xFFDCE3F0);
     final urlText = _urlCtrl.text.trim();
-    final hasUrl = _extractUrl(urlText) != null;
+    final hasUrl = extractLink(urlText) != null;
 
     return SafeArea(
       child: ListView(
@@ -279,10 +294,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 const SizedBox(height: 12),
                 TextField(
                   controller: _urlCtrl,
-                  onChanged: (_) => setState(() {
-                    _error = null;
-                    _lastSaved = null;
-                  }),
+                  onChanged: (_) => setState(_changed),
                   keyboardType: TextInputType.url,
                   decoration: InputDecoration(
                     hintText: 'Paste Instagram photo/carousel/reel or YouTube URL',
@@ -295,6 +307,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             icon: const Icon(Icons.close_rounded, size: 20),
                             onPressed: () => setState(() {
                               _urlCtrl.clear();
+                              _changed();
                               _preview = null;
                               _error = null;
                               _lastSaved = null;

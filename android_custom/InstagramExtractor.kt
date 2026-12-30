@@ -63,8 +63,7 @@ object InstagramExtractor {
         .build()
 
     fun isInstagramUrl(url: String): Boolean {
-        val lower = url.lowercase()
-        return lower.contains("instagram.com") || lower.contains("instagr.am")
+        return DownloadPolicy.instagram(url)
     }
 
     fun isStoryOrHighlightUrl(url: String): Boolean {
@@ -282,8 +281,18 @@ object InstagramExtractor {
                 throw IllegalStateException("HTTP ${resp.code} downloading Instagram media")
             }
             val body = resp.body ?: throw IllegalStateException("Empty response body")
+            val type = body.contentType()?.type
+            if (type != null && type !in setOf("image", "video", "application")) {
+                throw java.io.IOException("Unexpected media response")
+            }
+            if (type == "application" && body.contentType()?.subtype != "octet-stream") {
+                throw java.io.IOException("Invalid media response")
+            }
             target.outputStream().use { out ->
-                body.byteStream().use { input -> input.copyTo(out) }
+                val bytes = body.byteStream().use { input -> input.copyTo(out) }
+                if (bytes == 0L || (body.contentLength() >= 0 && bytes != body.contentLength())) {
+                    throw java.io.IOException("Incomplete media response")
+                }
             }
         }
     }
