@@ -93,7 +93,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _paste({bool automatic = false}) async {
     final epoch = _inputEpoch;
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    ClipboardData? data;
+    try {
+      data = await Clipboard.getData(Clipboard.kTextPlain);
+    } on PlatformException {
+      if (!automatic && mounted && epoch == _inputEpoch) {
+        setState(() => _error = 'Cannot access clipboard. Enter a link manually.');
+      }
+      return;
+    }
     if (!mounted || epoch != _inputEpoch) return;
     final raw = (data?.text ?? '').trim();
     final url = extractLink(raw) ?? (automatic ? '' : raw);
@@ -132,7 +140,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final info = await YtDlpService.fetchInfo(url);
       if (mounted && epoch == _inputEpoch) setState(() => _preview = info);
     } catch (e) {
-      if (mounted && epoch == _inputEpoch) setState(() => _error = e.toString().replaceFirst('PlatformException(', ''));
+      if (mounted && epoch == _inputEpoch) {
+        setState(() => _error = e is PlatformException ? (e.message ?? 'Preview unavailable') : e.toString());
+      }
     } finally {
       if (mounted) setState(() => _fetching = false);
     }
@@ -308,9 +318,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             onPressed: () => setState(() {
                               _urlCtrl.clear();
                               _changed();
-                              _preview = null;
-                              _error = null;
-                              _lastSaved = null;
                             }),
                           )
                         : IconButton(icon: const Icon(Icons.content_paste_rounded, size: 20), onPressed: _paste),

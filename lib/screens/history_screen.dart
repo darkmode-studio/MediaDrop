@@ -16,6 +16,8 @@ class HistoryScreen extends StatefulWidget {
 class _HistoryScreenState extends State<HistoryScreen> {
   List<DownloadRecord> _items = [];
   bool _loading = true;
+  bool _loadFailed = false;
+  int _revision = 0;
   String _query = '';
   String _filter = 'All';
 
@@ -32,12 +34,34 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 
   Future<void> _load() async {
-    final rows = await HistoryDb.listAll();
-    if (mounted) {
+    final revision = ++_revision;
+    try {
+      final rows = await HistoryDb.listAll();
+      if (!mounted || revision != _revision) return;
       setState(() {
         _items = rows;
         _loading = false;
+        _loadFailed = false;
       });
+    } catch (_) {
+      if (!mounted || revision != _revision) return;
+      setState(() {
+        _loading = false;
+        _loadFailed = true;
+      });
+    }
+  }
+
+  Future<void> _remove(Future<void> Function() action) async {
+    try {
+      await action();
+      if (mounted) await _load();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not update history. Please retry.')),
+        );
+      }
     }
   }
 
@@ -54,8 +78,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       ),
     );
     if (confirmed == true) {
-      await HistoryDb.clearAll();
-      await _load();
+      await _remove(HistoryDb.clearAll);
     }
   }
 
@@ -133,6 +156,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
+                : _loadFailed
+                    ? Center(child: TextButton(
+                        onPressed: _load,
+                        child: const Text('History unavailable. Tap to retry.'),
+                      ))
                 : visible.isEmpty
                     ? Center(
                         child: Column(
@@ -203,8 +231,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                 IconButton(
                                   icon: const Icon(Icons.delete_outline_rounded, size: 20),
                                   onPressed: () async {
-                                    if (item.id != null) await HistoryDb.deleteById(item.id!);
-                                    await _load();
+                                    if (item.id != null) await _remove(() => HistoryDb.deleteById(item.id!));
                                   },
                                 ),
                               ],

@@ -35,6 +35,10 @@ jobs:
       - name: Apply MediaDrop Android native bridge & Seal/Cobalt engine config
         run: python3 .github/scripts/patch_android.py
 
+      - name: Give the preview its own app ID to protect installed data
+        run: |
+          sed -i 's/applicationId = "com.darkmodestudio.mediadrop"/applicationId = "com.darkmodestudio.mediadrop.preview"/' android/app/build.gradle.kts
+          sed -i 's/android:label="MediaDrop"/android:label="MediaDrop Preview"/' android/app/src/main/AndroidManifest.xml
       - name: Install Dart dependencies
         run: flutter pub get
 
@@ -52,7 +56,7 @@ jobs:
       - name: Prepare Release APK artifact
         run: |
           mkdir -p release_out
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk release_out/MediaDrop-v1.3.0-arm64-v8a-release.apk
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk release_out/MediaDrop-v1.3.0-arm64-preview.apk
           ls -lh release_out/
 
       - name: Verify APK signature and metadata
@@ -62,6 +66,7 @@ jobs:
           "$tools/apksigner" verify --print-certs *.apk
           "$tools/aapt" dump badging *.apk > manifest.txt
           grep "^package: .*versionName='1.3.0'" manifest.txt
+          grep -F "name='com.darkmodestudio.mediadrop.preview'" manifest.txt
           grep "^native-code:" manifest.txt
           sha256sum *.apk > SHA256SUMS
       - uses: actions/upload-artifact@v4

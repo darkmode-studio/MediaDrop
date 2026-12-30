@@ -245,26 +245,26 @@ class MainActivity : FlutterActivity() {
                                             var failures = 0
                                             ig.items.forEachIndexed { idx, item ->
                                                 try {
-                                                val ext = if (item.isVideo) "mp4" else "jpg"
-                                                val tempFile = File(workDir, "Instagram_${ig.shortcode}_${idx + 1}.$ext")
-                                                emitProgress(((idx) * 100.0) / total, 0L, "Downloading item ${idx + 1}/$total...")
-                                                InstagramExtractor.downloadToFile(item.url, tempFile)
-                                                val exported = exportToPublicMedia(tempFile, isImage = !item.isVideo)
-                                                savedFiles.add(
-                                                    hashMapOf(
-                                                        "filePath" to exported.absolutePath,
-                                                        "displayName" to exported.name,
-                                                        "fileSizeBytes" to exported.length(),
-                                                        "format" to if (item.isVideo) "MP4" else "Photo",
-                                                        "title" to if (total > 1) "${ig.title} (${idx + 1}/$total)" else ig.title
+                                                    val ext = if (item.isVideo) "mp4" else "jpg"
+                                                    val tempFile = File(workDir, "Instagram_${ig.shortcode}_${idx + 1}.$ext")
+                                                    emitProgress(((idx) * 100.0) / total, 0L, "Downloading item ${idx + 1}/$total...")
+                                                    InstagramExtractor.downloadToFile(item.url, tempFile)
+                                                    val exported = exportToPublicMedia(tempFile, isImage = !item.isVideo)
+                                                    savedFiles.add(
+                                                        hashMapOf(
+                                                            "filePath" to exported.absolutePath,
+                                                            "displayName" to exported.name,
+                                                            "fileSizeBytes" to exported.length(),
+                                                            "format" to if (item.isVideo) "MP4" else "Photo",
+                                                            "title" to if (total > 1) "${ig.title} (${idx + 1}/$total)" else ig.title
+                                                        )
                                                     )
-                                                )
                                                 } catch (e: Exception) {
                                                     if (total == 1) throw e
                                                     failures++
                                                     return@forEachIndexed
                                                 }
-                                                emitProgress(((idx + 1) * 100.0) / total, 0L, "Saved ${idx + 1}/$total")
+                                                emitProgress(((idx + 1) * 100.0) / total, 0L, "Saved ${savedFiles.size}/$total")
                                             }
                                             val first = savedFiles.firstOrNull() ?: throw IOException("No items could be saved. Check storage and connection.")
                                             mainHandler.post {
