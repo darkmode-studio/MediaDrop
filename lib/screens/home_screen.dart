@@ -254,7 +254,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
-                  'v1.3.0',
+                  'v1.3.1',
                   style: TextStyle(
                     color: cs.onPrimaryContainer,
                     fontSize: 12,

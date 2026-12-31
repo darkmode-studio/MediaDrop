@@ -267,22 +267,50 @@ class MainActivity : FlutterActivity() {
                                                 emitProgress(((idx + 0.5) * 100.0) / total, 0L, "Extracting audio ${idx + 1}/$total...")
                                                 val audioExt = if (mode == "audio_mp3") "mp3" else "m4a"
                                                 val audioFile = File(igDir, "Instagram_${ig.shortcode}_${idx + 1}.$audioExt")
-                                                val ffmpegBin = File(applicationInfo.nativeLibraryDir, "libffmpeg.so")
-                                                if (!ffmpegBin.exists()) {
-                                                    throw IllegalStateException("FFmpeg binary missing on device.")
+                                                val ytdlFfmpegDir = File(noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr")
+                                                val unpackedBin = File(ytdlFfmpegDir, "bin/ffmpeg")
+                                                val unpackedLibDir = File(ytdlFfmpegDir, "lib")
+                                                val nativeLibDir = applicationInfo.nativeLibraryDir
+                                                val nativeFfmpeg = File(nativeLibDir, "libffmpeg.so")
+                                                val ffmpegBin = when {
+                                                    unpackedBin.exists() && unpackedBin.canExecute() -> unpackedBin
+                                                    nativeFfmpeg.exists() -> nativeFfmpeg
+                                                    else -> throw IllegalStateException("FFmpeg binary missing on device.")
                                                 }
-                                                val args = if (mode == "audio_mp3") {
-                                                    listOf(ffmpegBin.absolutePath, "-y", "-i", tempFile.absolutePath, "-vn", "-q:a", "0", audioFile.absolutePath)
+                                                val ldPath = buildList {
+                                                    if (unpackedLibDir.exists()) add(unpackedLibDir.absolutePath)
+                                                    add(nativeLibDir)
+                                                    System.getenv("LD_LIBRARY_PATH")?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                                }.joinToString(":")
+
+                                                fun runFfmpeg(cmdArgs: List<String>): Pair<Int, String> {
+                                                    val pb = ProcessBuilder(cmdArgs).redirectErrorStream(true)
+                                                    pb.environment()["LD_LIBRARY_PATH"] = ldPath
+                                                    val proc = pb.start()
+                                                    val outText = proc.inputStream.bufferedReader().use { it.readText() }
+                                                    val code = proc.waitFor()
+                                                    return code to outText
+                                                }
+
+                                                val primaryArgs = if (mode == "audio_mp3") {
+                                                    listOf(ffmpegBin.absolutePath, "-y", "-hide_banner", "-loglevel", "error", "-i", tempFile.absolutePath, "-vn", "-c:a", "libmp3lame", "-q:a", "0", audioFile.absolutePath)
                                                 } else {
-                                                    listOf(ffmpegBin.absolutePath, "-y", "-i", tempFile.absolutePath, "-vn", "-c:a", "copy", audioFile.absolutePath)
+                                                    listOf(ffmpegBin.absolutePath, "-y", "-hide_banner", "-loglevel", "error", "-i", tempFile.absolutePath, "-vn", "-c:a", "copy", audioFile.absolutePath)
                                                 }
-                                                var exit = ProcessBuilder(args).redirectErrorStream(true).start().waitFor()
-                                                if ((exit != 0 || !audioFile.exists() || audioFile.length() == 0L) && mode == "audio_orig") {
-                                                    val fallbackArgs = listOf(ffmpegBin.absolutePath, "-y", "-i", tempFile.absolutePath, "-vn", "-c:a", "aac", "-b:a", "192k", audioFile.absolutePath)
-                                                    exit = ProcessBuilder(fallbackArgs).redirectErrorStream(true).start().waitFor()
+                                                var (exit, ffOut) = runFfmpeg(primaryArgs)
+                                                if ((exit != 0 || !audioFile.exists() || audioFile.length() == 0L) && mode == "audio_mp3") {
+                                                    // Fallback for builds without libmp3lame flag requirement
+                                                    val retry = runFfmpeg(listOf(ffmpegBin.absolutePath, "-y", "-hide_banner", "-loglevel", "error", "-i", tempFile.absolutePath, "-vn", "-ar", "44100", "-b:a", "192k", audioFile.absolutePath))
+                                                    exit = retry.first
+                                                    ffOut = retry.second
+                                                } else if ((exit != 0 || !audioFile.exists() || audioFile.length() == 0L) && mode == "audio_orig") {
+                                                    val retry = runFfmpeg(listOf(ffmpegBin.absolutePath, "-y", "-hide_banner", "-loglevel", "error", "-i", tempFile.absolutePath, "-vn", "-c:a", "aac", "-b:a", "192k", audioFile.absolutePath))
+                                                    exit = retry.first
+                                                    ffOut = retry.second
                                                 }
                                                 if (exit != 0 || !audioFile.exists() || audioFile.length() == 0L) {
-                                                    throw IllegalStateException("Audio extraction failed (exit $exit).")
+                                                    val detail = ffOut.trim().lineSequence().lastOrNull()?.take(180) ?: "exit $exit"
+                                                    throw IllegalStateException("Audio extraction failed: $detail")
                                                 }
                                                 val exported = exportToPublicMedia(audioFile, isImage = false)
                                                 val audioLabel = if (mode == "audio_mp3") "MP3" else "Audio (M4A)"
