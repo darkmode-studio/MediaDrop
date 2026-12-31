@@ -238,8 +238,10 @@ class MainActivity : FlutterActivity() {
                             var workDir: File? = null
                             var processId: String? = null
                             try {
-                                // Direct Instagram extraction for photos, carousels, stories, highlights, and single Reels/videos
-                                if (InstagramExtractor.isInstagramUrl(url) && mode != "audio_mp3") {
+                                val isAudioMode = mode == "audio_orig" || mode == "audio_mp3"
+
+                                // Direct Instagram extraction for photos, carousels, stories, highlights, Reels, and audio-only from Reels
+                                if (InstagramExtractor.isInstagramUrl(url)) {
                                     emitProgress(5.0, 0L, "Extracting Instagram media...")
                                     val ig = InstagramExtractor.fetchPost(url)
                                     if (ig != null && ig.items.isNotEmpty()) {
@@ -247,27 +249,69 @@ class MainActivity : FlutterActivity() {
                                         igDir.mkdirs()
                                         workDir = igDir
                                         val savedFiles = mutableListOf<HashMap<String, Any?>>()
-                                        val total = ig.items.size
-                                        ig.items.forEachIndexed { idx, item ->
+                                        val targetItems = if (isAudioMode) ig.items.filter { it.isVideo } else ig.items
+                                        if (isAudioMode && targetItems.isEmpty()) {
+                                            throw IllegalStateException("No video/audio track found in this Instagram post.")
+                                        }
+                                        val total = targetItems.size
+                                        if (isAudioMode) {
+                                            ensureInitialized()
+                                        }
+                                        targetItems.forEachIndexed { idx, item ->
                                             val ext = if (item.isVideo) "mp4" else "jpg"
                                             val tempFile = File(igDir, "Instagram_${ig.shortcode}_${idx + 1}.$ext")
                                             emitProgress(((idx) * 100.0) / total, 0L, "Downloading item ${idx + 1}/$total...")
                                             InstagramExtractor.downloadToFile(item.url, tempFile)
-                                            val exported = exportToPublicMedia(tempFile, isImage = !item.isVideo)
-                                            savedFiles.add(
-                                                hashMapOf(
-                                                    "filePath" to exported.absolutePath,
-                                                    "displayName" to exported.name,
-                                                    "fileSizeBytes" to exported.length(),
-                                                    "format" to if (item.isVideo) "MP4" else "Photo",
-                                                    "title" to if (total > 1) "${ig.title} (${idx + 1}/$total)" else ig.title
+
+                                            if (isAudioMode) {
+                                                emitProgress(((idx + 0.5) * 100.0) / total, 0L, "Extracting audio ${idx + 1}/$total...")
+                                                val audioExt = if (mode == "audio_mp3") "mp3" else "m4a"
+                                                val audioFile = File(igDir, "Instagram_${ig.shortcode}_${idx + 1}.$audioExt")
+                                                val ffmpegBin = File(applicationInfo.nativeLibraryDir, "libffmpeg.so")
+                                                if (!ffmpegBin.exists()) {
+                                                    throw IllegalStateException("FFmpeg binary missing on device.")
+                                                }
+                                                val args = if (mode == "audio_mp3") {
+                                                    listOf(ffmpegBin.absolutePath, "-y", "-i", tempFile.absolutePath, "-vn", "-q:a", "0", audioFile.absolutePath)
+                                                } else {
+                                                    listOf(ffmpegBin.absolutePath, "-y", "-i", tempFile.absolutePath, "-vn", "-c:a", "copy", audioFile.absolutePath)
+                                                }
+                                                var exit = ProcessBuilder(args).redirectErrorStream(true).start().waitFor()
+                                                if ((exit != 0 || !audioFile.exists() || audioFile.length() == 0L) && mode == "audio_orig") {
+                                                    val fallbackArgs = listOf(ffmpegBin.absolutePath, "-y", "-i", tempFile.absolutePath, "-vn", "-c:a", "aac", "-b:a", "192k", audioFile.absolutePath)
+                                                    exit = ProcessBuilder(fallbackArgs).redirectErrorStream(true).start().waitFor()
+                                                }
+                                                if (exit != 0 || !audioFile.exists() || audioFile.length() == 0L) {
+                                                    throw IllegalStateException("Audio extraction failed (exit $exit).")
+                                                }
+                                                val exported = exportToPublicMedia(audioFile, isImage = false)
+                                                val audioLabel = if (mode == "audio_mp3") "MP3" else "Audio (M4A)"
+                                                savedFiles.add(
+                                                    hashMapOf(
+                                                        "filePath" to exported.absolutePath,
+                                                        "displayName" to exported.name,
+                                                        "fileSizeBytes" to exported.length(),
+                                                        "format" to audioLabel,
+                                                        "title" to if (total > 1) "${ig.title} (${idx + 1}/$total)" else ig.title
+                                                    )
                                                 )
-                                            )
+                                            } else {
+                                                val exported = exportToPublicMedia(tempFile, isImage = !item.isVideo)
+                                                savedFiles.add(
+                                                    hashMapOf(
+                                                        "filePath" to exported.absolutePath,
+                                                        "displayName" to exported.name,
+                                                        "fileSizeBytes" to exported.length(),
+                                                        "format" to if (item.isVideo) "MP4" else "Photo",
+                                                        "title" to if (total > 1) "${ig.title} (${idx + 1}/$total)" else ig.title
+                                                    )
+                                                )
+                                            }
                                             emitProgress(((idx + 1) * 100.0) / total, 0L, "Saved ${idx + 1}/$total")
                                         }
                                         val first = savedFiles.first()
-                                        val hasPhoto = ig.items.any { !it.isVideo }
-                                        val hasVideo = ig.items.any { it.isVideo }
+                                        val hasPhoto = !isAudioMode && targetItems.any { !it.isVideo }
+                                        val hasVideo = !isAudioMode && targetItems.any { it.isVideo }
                                         mainHandler.post {
                                             result.success(hashMapOf<String, Any?>(
                                                 "filePath" to first["filePath"],
@@ -306,10 +350,25 @@ class MainActivity : FlutterActivity() {
                                 req.addOption("--no-playlist")
                                 req.addOption("-o", "${ytDir.absolutePath}/%(title).80s.%(ext)s")
                                 when (mode) {
+                                    "audio_orig" -> {
+                                        req.addOption("-f", "bestaudio/best")
+                                        req.addOption("-x")
+                                        req.addOption("--audio-format", "best")
+                                        req.addOption("--embed-metadata")
+                                        req.addOption("--embed-thumbnail")
+                                    }
                                     "audio_mp3" -> {
+                                        req.addOption("-f", "bestaudio/best")
                                         req.addOption("-x")
                                         req.addOption("--audio-format", "mp3")
                                         req.addOption("--audio-quality", "0")
+                                        req.addOption("--embed-metadata")
+                                        req.addOption("--embed-thumbnail")
+                                    }
+                                    "best_mkv" -> {
+                                        req.addOption("-f", "bestvideo+bestaudio/best")
+                                        req.addOption("--merge-output-format", "mkv")
+                                        req.addOption("--embed-metadata")
                                     }
                                     "hd_720" -> {
                                         req.addOption("-f", "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best")
@@ -331,9 +390,12 @@ class MainActivity : FlutterActivity() {
                                     ?: throw IllegalStateException("No output media file produced.")
                                 val isImg = out.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp")
                                 val saved = exportToPublicMedia(out, isImage = isImg)
+                                val outExt = out.extension.lowercase()
                                 val fmt = when {
                                     isImg -> "Photo"
+                                    mode == "audio_orig" -> "Audio (${outExt.uppercase()})"
                                     mode == "audio_mp3" -> "MP3"
+                                    mode == "best_mkv" -> "Original (${outExt.uppercase()})"
                                     mode == "hd_720" -> "720p MP4"
                                     else -> "Best MP4"
                                 }

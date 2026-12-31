@@ -41,34 +41,81 @@ jobs:
       - name: Analyze Dart code
         run: flutter analyze --no-fatal-infos
 
+      - name: Verify permanent release signing credentials
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EXPECTED_CERT: 0a05979bca5dff50fd9a3e91840dd9c7221e53505ac2319120141882125bb0ca
+        shell: bash
+        run: |
+          set -euo pipefail
+          for value in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            [[ -n "${!value:-}" ]] || { echo "::error::Missing signing secret: $value"; exit 1; }
+          done
+          keystore="$RUNNER_TEMP/mediadrop-release.jks"
+          trap 'rm -f "$keystore"' EXIT
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          actual="$(keytool -exportcert -keystore "$keystore" -alias "$KEY_ALIAS" -storepass:env KEYSTORE_PASSWORD | sha256sum | cut -d' ' -f1)"
+          [[ "$actual" == "$EXPECTED_CERT" ]] || { echo "::error::Keystore certificate mismatch"; exit 1; }
+          echo "Verified permanent release keystore certificate."
+
       - name: Build arm64-v8a Release APK
         run: flutter build apk --release --split-per-abi --target-platform android-arm64
+
+      - name: Sign and verify release APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EXPECTED_CERT: 0a05979bca5dff50fd9a3e91840dd9c7221e53505ac2319120141882125bb0ca
+        shell: bash
+        run: |
+          set -euo pipefail
+          keystore="$RUNNER_TEMP/mediadrop-release.jks"
+          aligned="$RUNNER_TEMP/mediadrop-aligned.apk"
+          trap 'rm -f "$keystore" "$aligned"' EXIT
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          aligner="$(dirname "$signer")/zipalign"
+          [[ -x "$signer" && -x "$aligner" ]]
+          mkdir -p signed-release
+          "$aligner" -P 16 -f 4 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$aligned"
+          "$signer" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out signed-release/app-release.apk "$aligned"
+          actual="$("$signer" verify --print-certs signed-release/app-release.apk | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]')"
+          [[ "$actual" == "$EXPECTED_CERT" ]] || { echo "::error::Signed APK certificate mismatch"; exit 1; }
+          echo "Signed and verified release APK with permanent keystore."
 
       - name: Prepare Release APK artifact
         run: |
           mkdir -p release_out
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk release_out/MediaDrop-v1.2.1-arm64-v8a-release.apk
+          cp signed-release/app-release.apk release_out/MediaDrop-v1.3.0-arm64-v8a-release.apk
           ls -lh release_out/
 
       - name: Upload APK workflow artifact
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: MediaDrop-v1.2.1-arm64-v8a-release
-          path: release_out/MediaDrop-v1.2.1-arm64-v8a-release.apk
+          name: MediaDrop-v1.3.0-arm64-v8a-release
+          path: release_out/MediaDrop-v1.3.0-arm64-v8a-release.apk
 
       - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.2.1
-          name: MediaDrop v1.2.1
+          tag_name: v1.3.0
+          name: MediaDrop v1.3.0
           body: |
-            ## MediaDrop v1.2.1 (`arm64-v8a`)
-            - **MediaStore & Storage Fixes**: Report actual `MediaStore` save errors, delete orphan `IS_PENDING` rows on failure, avoid overwriting older History entries with collision-safe filenames, and clean up temp `workDir` in `finally`
-            - **Direct Instagram Video Reels**: Route single Instagram video/Reel downloads through `InstagramExtractor` directly instead of discarding the extracted URL
-            - **Instagram Login & Extractor Fixes**: Preserve `sessionid` from `i.instagram.com` cookies, add feedback when tapping Done before sign-in completes, add Android 15/16 edge-to-edge window insets, support `instagr.am` short links, add `X-ASBD-ID` header on active story lookups, and fail clearly when a requested highlight item is missing
-            - **UI & Stability Fixes**: Clear stale `_preview` metadata on shared/auto-pasted/edited links, strip trailing punctuation from shared URLs, clean `PlatformException` error text, show accurate folder labels for mixed carousels, remove synchronous disk I/O from History scrolling, add bounded thread pool + `cancelDownload` support, check `file.exists()` in `openFile`, narrow `file_paths.xml`, and disable global cleartext traffic
-          files: release_out/MediaDrop-v1.2.1-arm64-v8a-release.apk
+            ## MediaDrop v1.3.0 (`arm64-v8a`)
+            - **Original Video Quality (MKV)**: New **Original MKV** mode (`bestvideo+bestaudio/best`, zero re-encoding) unlocks full 4K, 1440p, 60fps, HDR, VP9, and AV1 streams instead of capping to `[ext=mp4]`. Keeps **Best MP4** and **720p MP4** for compatibility.
+            - **Original Audio & Embedded Metadata**: New **Orig Audio** mode saves untouched native audio (Opus/M4A) with zero lossy transcoding, plus automatic `--embed-metadata` and `--embed-thumbnail` cover art for both **Orig Audio** and **MP3**.
+            - **Instagram Reel Audio Extraction**: Audio-only requests on Instagram Reels now go through `InstagramExtractor` + local FFmpeg (`-vn -c:a copy` / AAC fallback / MP3) instead of failing in `yt-dlp`.
+            - **Permanent Release Signing**: Builds are now aligned (`zipalign -P 16`) and signed with a permanent RSA-2048 keystore stored in GitHub Actions secrets (verified SHA-256 fingerprint). Note: one final reinstall is needed if upgrading from `v1.2.1` (previously ephemeral-signed); all future updates will install in-place without uninstalling.
+          files: release_out/MediaDrop-v1.3.0-arm64-v8a-release.apk
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

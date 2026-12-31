@@ -254,7 +254,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
-                  'v1.2.1',
+                  'v1.3.0',
                   style: TextStyle(
                     color: cs.onPrimaryContainer,
                     fontSize: 12,
@@ -323,8 +323,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   runSpacing: 8,
                   children: [
                     _FormatChip(
+                      label: 'Original MKV',
+                      hint: 'Max res / HDR',
+                      icon: Icons.high_quality_rounded,
+                      selected: _mode == 'best_mkv',
+                      onTap: () => setState(() => _mode = 'best_mkv'),
+                    ),
+                    _FormatChip(
                       label: 'Best MP4',
-                      hint: 'Auto / max res',
+                      hint: 'Compatible',
                       icon: Icons.hd_rounded,
                       selected: _mode == 'best_mp4',
                       onTap: () => setState(() => _mode = 'best_mp4'),
@@ -337,18 +344,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       onTap: () => setState(() => _mode = 'hd_720'),
                     ),
                     _FormatChip(
+                      label: 'Orig Audio',
+                      hint: 'Opus / M4A',
+                      icon: Icons.graphic_eq_rounded,
+                      selected: _mode == 'audio_orig',
+                      onTap: () => setState(() => _mode = 'audio_orig'),
+                    ),
+                    _FormatChip(
+                      label: 'Audio MP3',
+                      hint: 'Compatible',
+                      icon: Icons.music_note_rounded,
+                      selected: _mode == 'audio_mp3',
+                      onTap: () => setState(() => _mode = 'audio_mp3'),
+                    ),
+                    _FormatChip(
                       label: 'IG Photos',
                       hint: 'Images/carousel',
                       icon: Icons.photo_library_rounded,
                       selected: _mode == 'photo',
                       onTap: () => setState(() => _mode = 'photo'),
-                    ),
-                    _FormatChip(
-                      label: 'Audio MP3',
-                      hint: 'Music/voice',
-                      icon: Icons.music_note_rounded,
-                      selected: _mode == 'audio_mp3',
-                      onTap: () => setState(() => _mode = 'audio_mp3'),
                     ),
                   ],
                 ),

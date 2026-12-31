@@ -72,10 +72,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
   List<DownloadRecord> get _filteredItems {
     final q = _query.trim().toLowerCase();
     return _items.where((item) {
+      final isAudio = item.format == 'MP3' || item.format.startsWith('Audio');
       final matchesFilter = _filter == 'All' ||
-          (_filter == 'Audio' && item.format == 'MP3') ||
+          (_filter == 'Audio' && isAudio) ||
           (_filter == 'Photo' && item.format == 'Photo') ||
-          (_filter == 'Video' && item.format != 'MP3' && item.format != 'Photo');
+          (_filter == 'Video' && !isAudio && item.format != 'Photo');
       final matchesQuery = q.isEmpty ||
           item.title.toLowerCase().contains(q) ||
           item.platform.toLowerCase().contains(q);
@@ -164,7 +165,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         itemBuilder: (context, i) {
                           final item = visible[i];
                           final exists = item.filePath.isNotEmpty && (_fileExists[item.filePath] ?? false);
-                          final icon = item.format == 'MP3'
+                          final isAudio = item.format == 'MP3' || item.format.startsWith('Audio');
+                          final icon = isAudio
                               ? Icons.music_note_rounded
                               : (item.format == 'Photo' ? Icons.image_rounded : Icons.video_file_rounded);
                           return Container(
