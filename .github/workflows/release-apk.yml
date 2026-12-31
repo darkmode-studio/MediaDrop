@@ -86,8 +86,8 @@ jobs:
           mkdir -p signed-release
           "$aligner" -P 16 -f 4 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$aligned"
           "$signer" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out signed-release/app-release.apk "$aligned"
-          actual="$("$signer" verify --print-certs signed-release/app-release.apk | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]')"
-          [[ "$actual" == "$EXPECTED_CERT" ]] || { echo "::error::Signed APK certificate mismatch"; exit 1; }
+          actual="$("$signer" verify --print-certs signed-release/app-release.apk | sed -n 's/.*certificate SHA-256 digest: *//p' | tr -d ': \r' | tr '[:upper:]' '[:lower:]' | sort -u)"
+          [[ "$actual" == "$EXPECTED_CERT" ]] || { echo "::error::Signed APK certificate mismatch (got: $actual, expected: $EXPECTED_CERT)"; exit 1; }
           echo "Signed and verified release APK with permanent keystore."
 
       - name: Prepare Release APK artifact
