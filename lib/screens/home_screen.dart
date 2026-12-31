@@ -110,7 +110,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String? _extractUrl(String s) {
     final raw = RegExp(r'https?://[^\s]+').firstMatch(s)?.group(0);
     if (raw == null) return null;
-    return raw.replaceFirst(RegExp(r'[\)\].,!?"\'\;:]+$'), '');
+    return raw.replaceFirst(RegExp(r"""[\)\].,!?"';:]+$"""), '');
   }
 
   String _platform(String url) {
