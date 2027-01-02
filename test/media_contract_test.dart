@@ -40,4 +40,27 @@ void main() {
     expect(item.hasPhoto, isFalse);
     expect(item.hasVideo, isFalse);
   });
+  test('smart selector recommends photo, audio and high-resolution video from metadata', () {
+    MediaInfo from(Map<String, Object> fields) => MediaInfo.fromMap(fields, 'https://example.test/media');
+    expect(from({'hasPhoto': true, 'hasVideo': false}).recommendedMode, 'photo');
+    expect(from({'hasPhoto': false, 'hasVideo': false, 'hasAudio': true}).recommendedMode, 'audio_orig');
+    final video = from({'hasVideo': true, 'width': 2160, 'height': 3840, 'hasAudio': true});
+    expect(video.shortSide, 2160);
+    expect(video.recommendedMode, 'best_mkv');
+    expect(video.detectedLabel, contains('4K'));
+    expect(video.detectedLabel, contains('audio advertised'));
+    final instagram = from({'extractor': 'Instagram', 'hasVideo': true, 'width': 2160, 'height': 3840});
+    expect(instagram.recommendedMode, 'best_mp4');
+  });
+  test('mixed media, covers and unknown types never force an auto selection', () {
+    MediaInfo from(Map<String, Object> fields) => MediaInfo.fromMap(fields, 'https://example.test/media');
+    expect(from({'hasVideo': true, 'hasPhoto': true, 'mediaCount': 3}).recommendedMode, isNull);
+    expect(from({'previewOnly': true, 'hasPhoto': false, 'hasVideo': false}).recommendedMode, isNull);
+    expect(from({}).recommendedMode, isNull);
+    final unknownAudio = from({'hasVideo': true, 'width': 1920, 'height': 1080});
+    expect(unknownAudio.detectedLabel, contains('audio not confirmed'));
+    final noAudio = from({'hasVideo': true, 'hasAudio': false});
+    expect(noAudio.detectedLabel, contains('no audio advertised'));
+  });
+
 }

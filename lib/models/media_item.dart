@@ -9,6 +9,10 @@ class MediaInfo {
   final bool previewOnly;
   final bool? hasVideo;
   final bool? hasPhoto;
+  final bool? hasAudio;
+  final int width;
+  final int height;
+  final int mediaCount;
 
   const MediaInfo({
     required this.title,
@@ -21,6 +25,10 @@ class MediaInfo {
     this.previewOnly = false,
     this.hasVideo,
     this.hasPhoto,
+    this.hasAudio,
+    this.width = 0,
+    this.height = 0,
+    this.mediaCount = 1,
   });
 
   factory MediaInfo.fromMap(Map<dynamic, dynamic> map, String originalUrl) {
@@ -36,7 +44,40 @@ class MediaInfo {
       previewOnly: map['previewOnly'] == true,
       hasVideo: map['hasVideo'] is bool ? map['hasVideo'] as bool : null,
       hasPhoto: map['hasPhoto'] is bool ? map['hasPhoto'] as bool : null,
+      hasAudio: map['hasAudio'] is bool ? map['hasAudio'] as bool : null,
+      width: (map['width'] as num?)?.toInt() ?? 0,
+      height: (map['height'] as num?)?.toInt() ?? 0,
+      mediaCount: (map['mediaCount'] as num?)?.toInt() ?? 1,
     );
+  }
+
+  int get shortSide => width > 0 && height > 0 ? (width < height ? width : height) : 0;
+
+  String? get recommendedMode {
+    if (previewOnly) return null;
+    if (hasPhoto == true && hasVideo == true) return null; // Mixed carousel: let the user choose.
+    if (hasPhoto == true && hasVideo == false) return 'photo';
+    if (hasVideo == false && hasAudio == true) return 'audio_orig';
+    if (hasVideo == true) {
+      // Instagram's direct source is MP4; don't promise a different container.
+      if (platform.toLowerCase().contains('instagram')) return 'best_mp4';
+      return shortSide >= 1440 ? 'best_mkv' : 'best_mp4';
+    }
+    return null;
+  }
+
+  String get detectedLabel {
+    if (previewOnly) return 'Cover only • media not confirmed';
+    if (hasPhoto == true && hasVideo == true) return 'Mixed post • $mediaCount items';
+    if (hasPhoto == true && hasVideo == false) return mediaCount > 1 ? 'Photo carousel • $mediaCount photos' : 'Photo';
+    if (hasVideo == false && hasAudio == true) return 'Audio';
+    if (hasVideo == true) {
+      final quality = shortSide >= 2160 ? '4K' : shortSide >= 1440 ? '1440p' :
+        shortSide >= 1080 ? '1080p' : shortSide >= 720 ? '720p' : shortSide > 0 ? '${shortSide}p' : 'resolution unknown';
+      final audio = hasAudio == null ? 'audio not confirmed' : hasAudio! ? 'audio advertised' : 'no audio advertised';
+      return 'Video • $quality • $audio';
+    }
+    return 'Media type not confirmed';
   }
 
   String get formattedDuration {

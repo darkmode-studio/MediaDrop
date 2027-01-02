@@ -15,7 +15,9 @@ data class InstagramMediaItem(
     val url: String,
     val isVideo: Boolean,
     val thumbUrl: String,
-    val previewOnly: Boolean = false
+    val previewOnly: Boolean = false,
+    val width: Int = 0,
+    val height: Int = 0
 )
 
 internal fun InstagramMediaItem.matchesRequest(wantVideo: Boolean?, reelLink: Boolean): Boolean =
@@ -543,6 +545,8 @@ object InstagramExtractor {
                 best
             }.orEmpty()
 
+        var vidWidth = 0
+        var vidHeight = 0
         val vidUrl = obj.optJSONArray("video_versions")?.let { arr ->
             var best = ""
             var maxPixels = -1
@@ -553,13 +557,15 @@ object InstagramExtractor {
                 if (u.isNotBlank() && px >= maxPixels) {
                     maxPixels = px
                     best = u
+                    vidWidth = cand.optInt("width", 0)
+                    vidHeight = cand.optInt("height", 0)
                 }
             }
             best
         }.orEmpty()
 
         return when {
-            vidUrl.isNotBlank() -> InstagramMediaItem(url = vidUrl, isVideo = true, thumbUrl = imgUrl.ifBlank { vidUrl })
+            vidUrl.isNotBlank() -> InstagramMediaItem(url = vidUrl, isVideo = true, thumbUrl = imgUrl.ifBlank { vidUrl }, width = vidWidth, height = vidHeight)
             imgUrl.isNotBlank() -> InstagramMediaItem(url = imgUrl, isVideo = false, thumbUrl = imgUrl, previewOnly = obj.optInt("media_type") == 2)
             else -> null
         }

@@ -27,6 +27,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   DownloadOutcome? _lastSaved;
   String? _lastAuto;
   StreamSubscription<DownloadProgress>? _sub;
+  Timer? _autoCheckTimer;
+  bool _pendingCheck = false;
+  bool _autoCheckPending = false;
+  bool _smartSelected = false;
 
   @override
   void initState() {
@@ -53,6 +57,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _sub?.cancel();
+    _autoCheckTimer?.cancel();
     _urlCtrl.dispose();
     super.dispose();
   }
@@ -60,62 +65,77 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _checkShared();
-      if (widget.autoPasteEnabled) _tryAutoPaste();
-    }
-  }
-
-  Future<void> _checkShared() async {
-    if (_downloading || _fetching) return;
-    final shared = await YtDlpService.getSharedUrl();
-    final url = shared != null ? _extractUrl(shared) : null;
-    if (url != null && mounted && !_downloading && !_fetching) {
-      setState(() {
-        _urlCtrl.text = url;
-        _preview = null;
-        _error = null;
-        _lastSaved = null;
-        _progress = 0;
-        _status = '';
-        if (_mode == 'photo' && _platform(url) != 'Instagram') _mode = 'best_mp4';
+      _checkShared().then((shared) {
+        if (!shared && mounted && widget.autoPasteEnabled) _tryAutoPaste();
       });
     }
   }
 
+  void _resetLinkState() {
+    _preview = null;
+    _error = null;
+    _lastSaved = null;
+    _progress = 0;
+    _status = '';
+    _smartSelected = false;
+    _mode = 'best_mp4';
+  }
+
+  void _setLink(String url) {
+    if (!mounted || _downloading || _urlCtrl.text == url) return;
+    setState(() {
+      _urlCtrl.text = url;
+      _resetLinkState();
+    });
+    _scheduleAutoCheck();
+  }
+
+  Future<bool> _checkShared() async {
+    if (_downloading) return false;
+    final shared = await YtDlpService.getSharedUrl();
+    final url = shared != null ? _extractUrl(shared) : null;
+    if (url != null) _setLink(url);
+    return url != null;
+  }
+
   Future<void> _tryAutoPaste() async {
-    if (_downloading || _fetching) return;
+    if (_downloading) return;
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final url = _extractUrl((data?.text ?? '').trim());
     if (url != null && url != _lastAuto && url != _urlCtrl.text.trim()) {
       _lastAuto = url;
-      if (mounted && !_downloading && !_fetching) {
-        setState(() {
-          _urlCtrl.text = url;
-          _preview = null;
-          _error = null;
-          _lastSaved = null;
-          _progress = 0;
-          _status = '';
-          if (_mode == 'photo' && _platform(url) != 'Instagram') _mode = 'best_mp4';
-        });
-      }
+      _setLink(url);
     }
   }
 
   Future<void> _paste() async {
-    if (_downloading || _fetching) return;
+    if (_downloading) return;
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final raw = (data?.text ?? '').trim();
-    final url = _extractUrl(raw) ?? raw;
-    if (url.isEmpty || !mounted || _downloading || _fetching) return;
-    setState(() {
-      _urlCtrl.text = url;
-      _error = null;
-      _preview = null;
-      _lastSaved = null;
-      _progress = 0;
-      _status = '';
-      if (_mode == 'photo' && _platform(url) != 'Instagram') _mode = 'best_mp4';
+    final url = _extractUrl(raw);
+    if (url != null) _setLink(url);
+  }
+
+  void _scheduleAutoCheck() {
+    _autoCheckTimer?.cancel();
+    final url = _extractUrl(_urlCtrl.text);
+    // Do not contact unrelated websites just because a URL happened to be pasted.
+    final path = url == null ? '' : Uri.tryParse(url)?.path.toLowerCase() ?? '';
+    final mediaLink = url != null && (_platform(url) != 'Direct Link' ||
+        RegExp(r'\.(mp4|mov|mkv|webm|mp3|m4a|opus|ogg|wav|flac)$').hasMatch(path));
+    if (!mediaLink || _downloading) {
+      _pendingCheck = false;
+      if (mounted) setState(() => _autoCheckPending = false);
+      return;
+    }
+    if (mounted) setState(() => _autoCheckPending = true);
+    _autoCheckTimer = Timer(const Duration(milliseconds: 750), () {
+      if (!mounted || _downloading) return;
+      if (_fetching) {
+        _pendingCheck = true;
+      } else {
+        _fetchInfo(automatic: true);
+      }
     });
   }
 
@@ -138,45 +158,61 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return 'Direct Link';
   }
 
-  Future<void> _fetchInfo() async {
+  Future<void> _fetchInfo({bool automatic = false}) async {
     if (_downloading || _fetching) return;
+    _autoCheckTimer?.cancel();
+    _pendingCheck = false;
     final url = _extractUrl(_urlCtrl.text.trim());
     if (url == null) {
-      setState(() => _error = 'Please paste a valid http:// or https:// link.');
+      if (!automatic) setState(() => _error = 'Please paste a valid media link.');
       return;
     }
-    FocusScope.of(context).unfocus();
+    if (!automatic) FocusScope.of(context).unfocus();
     setState(() {
       _fetching = true;
+      _autoCheckPending = false;
       _error = null;
       _preview = null;
       _lastSaved = null;
       _progress = 0;
       _status = '';
+      _smartSelected = false;
     });
+    bool current() => mounted && _extractUrl(_urlCtrl.text.trim()) == url && !_downloading;
     try {
       final info = await YtDlpService.fetchInfo(url);
-      if (mounted) setState(() {
+      if (current()) setState(() {
         _preview = info;
-        if (!info.previewOnly && info.hasVideo == false && info.hasPhoto == true) _mode = 'photo';
-        if (info.hasVideo == true && info.hasPhoto == false && _mode == 'photo') _mode = 'best_mp4';
+        final recommended = info.recommendedMode;
+        if (recommended != null) {
+          _mode = recommended;
+          _smartSelected = true;
+        }
       });
     } on PlatformException catch (e) {
-      if (mounted) setState(() => _error = e.message ?? e.code);
+      if (current()) setState(() => _error = e.message ?? e.code);
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (current()) setState(() => _error = e.toString());
     } finally {
-      if (mounted) setState(() => _fetching = false);
+      if (mounted) {
+        setState(() => _fetching = false);
+        if (_pendingCheck || _extractUrl(_urlCtrl.text.trim()) != url) {
+          _pendingCheck = false;
+          _scheduleAutoCheck();
+        }
+      }
     }
   }
 
   Future<void> _download() async {
-    if (_downloading || _fetching) return;
+    if (_downloading || _fetching || _autoCheckPending) return;
     final url = _extractUrl(_urlCtrl.text.trim());
     if (url == null) {
       setState(() => _error = 'Please paste a valid media link first.');
       return;
     }
+    _autoCheckTimer?.cancel();
+    _pendingCheck = false;
     FocusScope.of(context).unfocus();
     setState(() {
       _downloading = true;
@@ -253,7 +289,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final border = isDark ? const Color(0xFF2B3445) : const Color(0xFFDCE3F0);
     final urlText = _urlCtrl.text.trim();
     final hasUrl = _extractUrl(urlText) != null;
-    final busy = _downloading || _fetching;
+    final busy = _downloading || _fetching || _autoCheckPending;
     final instagram = hasUrl && _platform(urlText) == 'Instagram';
     final photoOnly = _preview?.previewOnly == false && _preview?.hasVideo == false && _preview?.hasPhoto == true;
     final videoOnly = _preview?.hasVideo == true && _preview?.hasPhoto == false;
@@ -332,15 +368,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 const SizedBox(height: 12),
                 TextField(
                   controller: _urlCtrl,
-                  enabled: !busy,
-                  onChanged: (_) => setState(() {
-                    _preview = null;
-                    _error = null;
-                    _lastSaved = null;
-                    _progress = 0;
-                    _status = '';
-                    if (_mode == 'photo' && _platform(_urlCtrl.text) != 'Instagram') _mode = 'best_mp4';
-                  }),
+                  enabled: !_downloading,
+                  onChanged: (_) {
+                    setState(_resetLinkState);
+                    _scheduleAutoCheck();
+                  },
                   keyboardType: TextInputType.url,
                   decoration: InputDecoration(
                     hintText: 'Paste a media link',
@@ -351,19 +383,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     suffixIcon: urlText.isNotEmpty
                         ? IconButton(
                             icon: const Icon(Icons.close_rounded, size: 20),
-                            onPressed: busy ? null : () => setState(() {
-                              _urlCtrl.clear();
-                              _progress = 0;
-                              _status = '';
-                              _preview = null;
-                              _error = null;
-                              _lastSaved = null;
-                            }),
+                            onPressed: _downloading ? null : () {
+                              setState(() { _urlCtrl.clear(); _resetLinkState(); });
+                              _scheduleAutoCheck();
+                            },
                           )
                         : IconButton(icon: const Icon(Icons.content_paste_rounded, size: 20), onPressed: _paste),
                   ),
                 ),
                 const SizedBox(height: 14),
+                if (_fetching || _autoCheckPending) ...[
+                  const Row(children: [
+                    SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                    SizedBox(width: 12),
+                    Expanded(child: Text('Detecting media and available quality…')),
+                  ]),
+                  const SizedBox(height: 14),
+                ],
                 if (_preview != null) ...[
                   Container(
                     padding: const EdgeInsets.all(12),
@@ -371,26 +407,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     child: Row(children: [
                       Icon(_preview!.previewOnly ? Icons.image_outlined : Icons.info_outline, color: cs.primary),
                       const SizedBox(width: 10),
-                      Expanded(child: Text(_preview!.previewOnly
-                        ? 'Cover available • Video not confirmed'
-                        : 'Media found • ${_preview!.title}', maxLines: 3, overflow: TextOverflow.ellipsis)),
+                      Expanded(child: Text('${_preview!.detectedLabel}${_smartSelected ? " • Auto selected" : ""}', maxLines: 4, overflow: TextOverflow.ellipsis)),
                     ]),
                   ),
                   const SizedBox(height: 14),
                 ],
-                Text('2. Choose what to save', style: Theme.of(context).textTheme.titleSmall),
+                Text('2. Recommended output', style: Theme.of(context).textTheme.titleSmall),
                 const SizedBox(height: 8),
                 Wrap(spacing: 8, runSpacing: 8, children: [
                   ChoiceChip(label: const Text('Video'), avatar: const Icon(Icons.movie_outlined, size: 18),
                     selected: !_mode.startsWith('audio_') && _mode != 'photo',
-                    onSelected: busy || photoOnly ? null : (_) => setState(() => _mode = 'best_mp4')),
+                    onSelected: busy || photoOnly ? null : (_) => setState(() { _mode = 'best_mp4'; _smartSelected = false; })),
                   ChoiceChip(label: const Text('Audio'), avatar: const Icon(Icons.graphic_eq, size: 18),
                     selected: _mode.startsWith('audio_'),
-                    onSelected: busy || photoOnly ? null : (_) => setState(() => _mode = 'audio_orig')),
+                    onSelected: busy || photoOnly ? null : (_) => setState(() { _mode = 'audio_orig'; _smartSelected = false; })),
                   if (instagram)
                     ChoiceChip(label: const Text('Photos'), avatar: const Icon(Icons.photo_outlined, size: 18),
                       selected: _mode == 'photo',
-                      onSelected: busy || videoOnly ? null : (_) => setState(() => _mode = 'photo')),
+                      onSelected: busy || videoOnly ? null : (_) => setState(() { _mode = 'photo'; _smartSelected = false; })),
                 ]),
                 const SizedBox(height: 12),
                 if (_mode != 'photo')
@@ -409,7 +443,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           DropdownMenuItem(value: 'hd_720', child: Text('Up to 720p (when available)')),
                           DropdownMenuItem(value: 'best_mkv', child: Text('Original quality (MKV where supported)')),
                         ]),
-                    onChanged: busy ? null : (value) { if (value != null) setState(() => _mode = value); },
+                    onChanged: busy ? null : (value) { if (value != null) setState(() { _mode = value; _smartSelected = false; }); },
                   )
                 else
                   const Text('Save verified photos; Reel covers are not treated as photos.'),
@@ -417,7 +451,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 Row(
                   children: [
                     OutlinedButton.icon(
-                      onPressed: busy || !hasUrl ? null : _fetchInfo,
+                      onPressed: busy || !hasUrl ? null : () => _fetchInfo(),
                       icon: _fetching
                           ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                           : const Icon(Icons.preview_rounded, size: 18),

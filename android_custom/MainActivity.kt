@@ -205,6 +205,8 @@ class MainActivity : FlutterActivity() {
                                     val ig = InstagramExtractor.fetchPost(url)
                                     if (ig != null && ig.items.isNotEmpty()) {
                                         val first = ig.items.first()
+                                        val largest = ig.items.filter { it.isVideo && !it.previewOnly && it.width > 0 && it.height > 0 }
+                                            .maxByOrNull { it.width.toLong() * it.height }
                                         val countNote = if (ig.items.size > 1) " (${ig.items.size} items)" else ""
                                         val payload = hashMapOf<String, Any?>(
                                             "title" to "${ig.title}$countNote",
@@ -215,7 +217,10 @@ class MainActivity : FlutterActivity() {
                                             "ext" to if (first.previewOnly) "preview" else if (first.isVideo) "mp4" else "jpg",
                                             "previewOnly" to ig.items.all { it.previewOnly },
                                             "hasVideo" to ig.items.any { it.isVideo && !it.previewOnly },
-                                            "hasPhoto" to ig.items.any { !it.isVideo && !it.previewOnly }
+                                            "hasPhoto" to ig.items.any { !it.isVideo && !it.previewOnly },
+                                            "width" to (largest?.width ?: 0),
+                                            "height" to (largest?.height ?: 0),
+                                            "mediaCount" to ig.items.size
                                         )
                                         mainHandler.post { result.success(payload) }
                                         return@execute
@@ -223,13 +228,31 @@ class MainActivity : FlutterActivity() {
                                 }
                                 ensureInitialized()
                                 val info = YoutubeDL.getInstance().getInfo(url)
+                                val formats = info.formats.orEmpty()
+                                val videos = formats.filter { it.vcodec != "none" && it.width > 0 && it.height > 0 }
+                                val largest = videos.maxByOrNull { minOf(it.width, it.height) }
+                                val hasVideo = when {
+                                    videos.isNotEmpty() || (info.width > 0 && info.height > 0) -> true
+                                    formats.isNotEmpty() && formats.all { it.vcodec == "none" } -> false
+                                    else -> null
+                                }
+                                val hasAudio = when {
+                                    formats.any { !it.acodec.isNullOrBlank() && it.acodec != "none" } -> true
+                                    formats.isNotEmpty() && formats.all { it.acodec == "none" } -> false
+                                    else -> null
+                                }
                                 val payload = hashMapOf<String, Any?>(
                                     "title" to (info.title ?: info.fulltitle ?: "Untitled Media"),
                                     "uploader" to (info.uploader ?: info.uploaderId ?: "Unknown"),
                                     "duration" to info.duration,
                                     "thumbnail" to (info.thumbnail ?: ""),
                                     "extractor" to (info.extractorKey ?: info.extractor ?: "Media"),
-                                    "ext" to (info.ext ?: "mp4")
+                                    "ext" to (info.ext ?: "unknown"),
+                                    "hasVideo" to hasVideo,
+                                    "hasAudio" to hasAudio,
+                                    "hasPhoto" to false,
+                                    "width" to (largest?.width ?: info.width),
+                                    "height" to (largest?.height ?: info.height)
                                 )
                                 mainHandler.post { result.success(payload) }
                             } catch (t: Throwable) {
@@ -303,18 +326,18 @@ class MainActivity : FlutterActivity() {
                                                 }
 
                                                 val primaryArgs = if (mode == "audio_mp3") {
-                                                    listOf(ffmpegBin.absolutePath, "-y", "-hide_banner", "-loglevel", "error", "-i", tempFile.absolutePath, "-vn", "-c:a", "libmp3lame", "-q:a", "0", audioFile.absolutePath)
+                                                    listOf(ffmpegBin.absolutePath, "-y", "-hide_banner", "-loglevel", "error", "-i", tempFile.absolutePath, "-map", "0:a:0", "-vn", "-c:a", "libmp3lame", "-q:a", "0", audioFile.absolutePath)
                                                 } else {
-                                                    listOf(ffmpegBin.absolutePath, "-y", "-hide_banner", "-loglevel", "error", "-i", tempFile.absolutePath, "-vn", "-c:a", "copy", audioFile.absolutePath)
+                                                    listOf(ffmpegBin.absolutePath, "-y", "-hide_banner", "-loglevel", "error", "-i", tempFile.absolutePath, "-map", "0:a:0", "-vn", "-c:a", "copy", audioFile.absolutePath)
                                                 }
                                                 var (exit, ffOut) = runFfmpeg(primaryArgs)
                                                 if ((exit != 0 || !audioFile.exists() || audioFile.length() == 0L) && mode == "audio_mp3") {
                                                     // Fallback for builds without libmp3lame flag requirement
-                                                    val retry = runFfmpeg(listOf(ffmpegBin.absolutePath, "-y", "-hide_banner", "-loglevel", "error", "-i", tempFile.absolutePath, "-vn", "-ar", "44100", "-b:a", "192k", audioFile.absolutePath))
+                                                    val retry = runFfmpeg(listOf(ffmpegBin.absolutePath, "-y", "-hide_banner", "-loglevel", "error", "-i", tempFile.absolutePath, "-map", "0:a:0", "-vn", "-ar", "44100", "-b:a", "192k", audioFile.absolutePath))
                                                     exit = retry.first
                                                     ffOut = retry.second
                                                 } else if ((exit != 0 || !audioFile.exists() || audioFile.length() == 0L) && mode == "audio_orig") {
-                                                    val retry = runFfmpeg(listOf(ffmpegBin.absolutePath, "-y", "-hide_banner", "-loglevel", "error", "-i", tempFile.absolutePath, "-vn", "-c:a", "aac", "-b:a", "192k", audioFile.absolutePath))
+                                                    val retry = runFfmpeg(listOf(ffmpegBin.absolutePath, "-y", "-hide_banner", "-loglevel", "error", "-i", tempFile.absolutePath, "-map", "0:a:0", "-vn", "-c:a", "aac", "-b:a", "192k", audioFile.absolutePath))
                                                     exit = retry.first
                                                     ffOut = retry.second
                                                 }
@@ -520,7 +543,7 @@ class MainActivity : FlutterActivity() {
                 if (mime.startsWith("audio/")) audio = true
             }
             require(if (kind == "audio") audio else video) {
-                if (kind == "audio") "The retrieved media has no readable audio track." else "The retrieved file has no readable video track."
+                if (kind == "audio") "The retrieved media has no readable audio track. Audio can be unavailable even when the original plays sound." else "The retrieved file has no readable video track."
             }
         } catch (e: Exception) {
             throw IllegalStateException("Unable to verify $kind: ${e.message ?: "Invalid media"}", e)
