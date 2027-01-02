@@ -63,4 +63,11 @@ void main() {
     expect(noAudio.detectedLabel, contains('no audio advertised'));
   });
 
+  test('Instagram audio catalog is distinct from an audio file', () {
+    final item = MediaInfo.fromMap({'audioPage': true, 'hasVideo': false, 'hasPhoto': false}, 'https://www.instagram.com/reels/audio/123/');
+    expect(item.audioPage, isTrue);
+    expect(item.recommendedMode, isNull);
+    expect(item.detectedLabel, contains('no verified downloadable track'));
+  });
+
 }

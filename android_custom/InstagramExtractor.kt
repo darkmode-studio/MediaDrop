@@ -76,12 +76,19 @@ object InstagramExtractor {
                 host == "instagr.am" || host.endsWith(".instagr.am"))
     }
 
+    fun isAudioPageUrl(url: String): Boolean {
+        if (!isInstagramUrl(url)) return false
+        val path = runCatching { java.net.URI(url.trim()).path }.getOrNull().orEmpty()
+        return Regex("^/reels?/audio/[0-9]+/?$").matches(path)
+    }
+
     fun isStoryOrHighlightUrl(url: String): Boolean {
         val lower = url.lowercase()
         return lower.contains("instagram.com/s/") || lower.contains("instagram.com/stories/")
     }
 
     fun extractShortcode(rawUrl: String): String? {
+        if (isAudioPageUrl(rawUrl)) return null
         var resolved = rawUrl.trim()
         val shareMatch = Regex("""(?:instagram\.com|instagr\.am)/share/([A-Za-z0-9_-]+)""").find(resolved)
         if (shareMatch != null) {

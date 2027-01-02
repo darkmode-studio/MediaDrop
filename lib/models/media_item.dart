@@ -7,6 +7,7 @@ class MediaInfo {
   final String ext;
   final String url;
   final bool previewOnly;
+  final bool audioPage;
   final bool? hasVideo;
   final bool? hasPhoto;
   final bool? hasAudio;
@@ -23,6 +24,7 @@ class MediaInfo {
     required this.ext,
     required this.url,
     this.previewOnly = false,
+    this.audioPage = false,
     this.hasVideo,
     this.hasPhoto,
     this.hasAudio,
@@ -42,6 +44,7 @@ class MediaInfo {
       ext: (map['ext'] as String?) ?? 'mp4',
       url: originalUrl,
       previewOnly: map['previewOnly'] == true,
+      audioPage: map['audioPage'] == true,
       hasVideo: map['hasVideo'] is bool ? map['hasVideo'] as bool : null,
       hasPhoto: map['hasPhoto'] is bool ? map['hasPhoto'] as bool : null,
       hasAudio: map['hasAudio'] is bool ? map['hasAudio'] as bool : null,
@@ -54,7 +57,7 @@ class MediaInfo {
   int get shortSide => width > 0 && height > 0 ? (width < height ? width : height) : 0;
 
   String? get recommendedMode {
-    if (previewOnly) return null;
+    if (previewOnly || audioPage) return null;
     if (hasPhoto == true && hasVideo == true) return null; // Mixed carousel: let the user choose.
     if (hasPhoto == true && hasVideo == false) return 'photo';
     if (hasVideo == false && hasAudio == true) return 'audio_orig';
@@ -67,6 +70,7 @@ class MediaInfo {
   }
 
   String get detectedLabel {
+    if (audioPage) return 'Instagram audio page • no verified downloadable track';
     if (previewOnly) return 'Cover only • media not confirmed';
     if (hasPhoto == true && hasVideo == true) return 'Mixed post • $mediaCount items';
     if (hasPhoto == true && hasVideo == false) return mediaCount > 1 ? 'Photo carousel • $mediaCount photos' : 'Photo';

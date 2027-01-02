@@ -201,6 +201,21 @@ class MainActivity : FlutterActivity() {
                         val url = call.argument<String>("url") ?: ""
                         executor.execute {
                             try {
+                                if (InstagramExtractor.isAudioPageUrl(url)) {
+                                    val payload = hashMapOf<String, Any?>(
+                                        "title" to "Instagram audio page",
+                                        "uploader" to "Instagram",
+                                        "duration" to 0,
+                                        "thumbnail" to "",
+                                        "extractor" to "Instagram",
+                                        "ext" to "audio_page",
+                                        "audioPage" to true,
+                                        "hasVideo" to false,
+                                        "hasPhoto" to false
+                                    )
+                                    mainHandler.post { result.success(payload) }
+                                    return@execute
+                                }
                                 if (InstagramExtractor.isInstagramUrl(url)) {
                                     val ig = InstagramExtractor.fetchPost(url)
                                     if (ig != null && ig.items.isNotEmpty()) {
@@ -267,6 +282,9 @@ class MainActivity : FlutterActivity() {
                             var workDir: File? = null
                             var processId: String? = null
                             try {
+                                if (InstagramExtractor.isAudioPageUrl(url)) {
+                                    throw IllegalStateException("This is an Instagram audio catalog page, not a downloadable media file. Use a media file you have permission to use.")
+                                }
                                 val isAudioMode = mode == "audio_orig" || mode == "audio_mp3"
                                 val isPhotoMode = mode == "photo"
                                 require(mode in setOf("audio_orig", "audio_mp3", "photo", "best_mp4", "best_mkv", "hd_720")) { "Unsupported output format." }

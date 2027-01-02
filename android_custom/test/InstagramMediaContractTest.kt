@@ -26,4 +26,11 @@ class InstagramMediaContractTest {
         assertFalse(InstagramExtractor.isInstagramUrl("https://instagram.com.example.test/reel/example/"))
         assertFalse(InstagramExtractor.isInstagramUrl("https://example.test/?q=instagram.com"))
     }
+    @Test fun audioCatalogPageIsNotAReel() {
+        val url = "https://www.instagram.com/reels/audio/123456789/"
+        assertTrue(InstagramExtractor.isAudioPageUrl(url))
+        assertNull(InstagramExtractor.extractShortcode(url))
+        assertFalse(InstagramExtractor.isAudioPageUrl("https://www.instagram.com/reel/test/"))
+    }
+
 }

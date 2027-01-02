@@ -291,6 +291,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final hasUrl = _extractUrl(urlText) != null;
     final busy = _downloading || _fetching || _autoCheckPending;
     final instagram = hasUrl && _platform(urlText) == 'Instagram';
+    final audioPage = _preview?.audioPage == true;
     final photoOnly = _preview?.previewOnly == false && _preview?.hasVideo == false && _preview?.hasPhoto == true;
     final videoOnly = _preview?.hasVideo == true && _preview?.hasPhoto == false;
 
@@ -412,6 +413,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                   const SizedBox(height: 14),
                 ],
+                if (audioPage)
+                  const Text('An Instagram audio page is a catalog entry, not a verified source file. Download is unavailable for this link.')
+                else ...[
                 Text('2. Recommended output', style: Theme.of(context).textTheme.titleSmall),
                 const SizedBox(height: 8),
                 Wrap(spacing: 8, runSpacing: 8, children: [
@@ -447,6 +451,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   )
                 else
                   const Text('Save verified photos; Reel covers are not treated as photos.'),
+                ],
                 const SizedBox(height: 16),
                 Row(
                   children: [
@@ -460,7 +465,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     const SizedBox(width: 10),
                     Expanded(
                       child: FilledButton.icon(
-                        onPressed: busy || !hasUrl || (_mode == 'photo' && !instagram) ? null : _download,
+                        onPressed: busy || !hasUrl || audioPage || (_mode == 'photo' && !instagram) ? null : _download,
                         icon: _downloading
                             ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                             : const Icon(Icons.download_rounded, size: 19),
