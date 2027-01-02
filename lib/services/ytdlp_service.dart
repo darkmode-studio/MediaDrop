@@ -145,6 +145,21 @@ class YtDlpService {
     final primaryTitle = (map['title'] as String?) ?? 'Downloaded Media';
     final primaryFormat = (map['format'] as String?) ?? 'Best MP4';
 
+    final files = parsedFiles.isNotEmpty ? parsedFiles : [
+      SavedMediaItem(filePath: primaryPath, displayName: primaryName, fileSizeBytes: primarySize, format: primaryFormat, title: primaryTitle),
+    ];
+    if (files.any((f) => f.filePath.isEmpty || f.fileSizeBytes <= 0)) {
+      throw const FormatException('No verified media file was saved.');
+    }
+    final photo = mode == 'photo';
+    final audio = mode.startsWith('audio_');
+    if (files.any((f) => (f.format == 'Photo') != photo ||
+        (audio && !(f.format == 'MP3' || f.format.startsWith('Audio'))))) {
+      throw const FormatException('The saved file does not match your selected format.');
+    }
+    if (!photo && !audio && map['hasVideo'] != true) {
+      throw const FormatException('No verified video file was saved.');
+    }
     return DownloadOutcome(
       filePath: primaryPath,
       displayName: primaryName,
@@ -154,18 +169,8 @@ class YtDlpService {
       thumbnail: (map['thumbnail'] as String?) ?? '',
       format: primaryFormat,
       hasPhoto: map['hasPhoto'] == true || primaryFormat == 'Photo',
-      hasVideo: map['hasVideo'] == true || (primaryFormat != 'Photo'),
-      files: parsedFiles.isNotEmpty
-          ? parsedFiles
-          : [
-              SavedMediaItem(
-                filePath: primaryPath,
-                displayName: primaryName,
-                fileSizeBytes: primarySize,
-                format: primaryFormat,
-                title: primaryTitle,
-              ),
-            ],
+      hasVideo: map['hasVideo'] == true,
+      files: files,
     );
   }
 

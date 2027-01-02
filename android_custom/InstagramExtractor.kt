@@ -14,8 +14,12 @@ import java.util.concurrent.TimeUnit
 data class InstagramMediaItem(
     val url: String,
     val isVideo: Boolean,
-    val thumbUrl: String
+    val thumbUrl: String,
+    val previewOnly: Boolean = false
 )
+
+internal fun InstagramMediaItem.matchesRequest(wantVideo: Boolean?, reelLink: Boolean): Boolean =
+    !previewOnly && (!reelLink || isVideo) && (wantVideo == null || wantVideo == isVideo)
 
 data class InstagramPostResult(
     val shortcode: String,
@@ -63,8 +67,11 @@ object InstagramExtractor {
         .build()
 
     fun isInstagramUrl(url: String): Boolean {
-        val lower = url.lowercase()
-        return lower.contains("instagram.com") || lower.contains("instagr.am")
+        val parsed = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
+        val host = parsed.host?.lowercase(java.util.Locale.ROOT) ?: return false
+        return parsed.scheme in listOf("http", "https") &&
+            (host == "instagram.com" || host.endsWith(".instagram.com") ||
+                host == "instagr.am" || host.endsWith(".instagr.am"))
     }
 
     fun isStoryOrHighlightUrl(url: String): Boolean {
@@ -93,18 +100,23 @@ object InstagramExtractor {
         }
     }.getOrNull()
 
-    fun fetchPost(rawUrl: String): InstagramPostResult? {
+    fun fetchPost(rawUrl: String, wantVideo: Boolean? = null): InstagramPostResult? {
         if (isStoryOrHighlightUrl(rawUrl)) {
             return fetchStoryOrHighlight(rawUrl)
         }
         val shortcode = extractShortcode(rawUrl) ?: return null
-        // Strategy 1: Embed Captioned HTML (Cobalt requestHTML)
-        fetchFromEmbed(shortcode)?.let { if (it.items.isNotEmpty()) return it }
-        // Strategy 2: Web GraphQL (Cobalt requestGQL)
-        fetchFromGraphQl(shortcode)?.let { if (it.items.isNotEmpty()) return it }
-        // Strategy 3: oEmbed + Mobile Media API (Cobalt getMediaId + requestMobileApi)
-        fetchFromMobileApi(shortcode)?.let { if (it.items.isNotEmpty()) return it }
-        return null
+        val reelLink = runCatching { java.net.URI(rawUrl).path }.getOrNull()
+            ?.let { it.startsWith("/reel/") || it.startsWith("/reels/") || it.startsWith("/tv/") } == true
+        fun usable(post: InstagramPostResult): Boolean =
+            post.items.any { it.matchesRequest(wantVideo, reelLink) }
+        // A cover is useful for display only. Never terminate a media lookup with it.
+        var preview: InstagramPostResult? = null
+        for (strategy in listOf<(String) -> InstagramPostResult?>(::fetchFromEmbed, ::fetchFromGraphQl, ::fetchFromMobileApi)) {
+            val post = strategy(shortcode) ?: continue
+            if (usable(post)) return post.copy(items = post.items.filter { it.matchesRequest(null, reelLink) })
+            if (preview == null) preview = post
+        }
+        return if (wantVideo == null) preview?.let { p -> p.copy(items = p.items.map { it.copy(previewOnly = true) }) } else null
     }
 
     private fun fetchStoryOrHighlight(rawUrl: String): InstagramPostResult {
@@ -325,7 +337,7 @@ object InstagramExtractor {
                 title = "Instagram_$shortcode",
                 uploader = "Instagram",
                 thumbnail = decodedUrls.first(),
-                items = decodedUrls.map { InstagramMediaItem(url = it, isVideo = false, thumbUrl = it) }
+                items = decodedUrls.map { InstagramMediaItem(url = it, isVideo = false, thumbUrl = it, previewOnly = true) }
             )
         }
         null
@@ -442,19 +454,21 @@ object InstagramExtractor {
         if (sidecar != null && sidecar.length() > 0) {
             for (i in 0 until sidecar.length()) {
                 val node = sidecar.optJSONObject(i)?.optJSONObject("node") ?: continue
-                val isVideo = node.optBoolean("is_video", false) && node.optString("video_url").isNotBlank()
+                val declaredVideo = node.optBoolean("is_video", false) || node.optString("__typename") in setOf("GraphVideo", "XDTGraphVideo")
+                val isVideo = node.optString("video_url").isNotBlank()
                 val displayUrl = bestDisplayUrl(node)
                 val mediaUrl = if (isVideo) node.optString("video_url") else displayUrl
                 if (mediaUrl.isNotBlank()) {
-                    items.add(InstagramMediaItem(url = mediaUrl, isVideo = isVideo, thumbUrl = displayUrl.ifBlank { mediaUrl }))
+                    items.add(InstagramMediaItem(url = mediaUrl, isVideo = isVideo, thumbUrl = displayUrl.ifBlank { mediaUrl }, previewOnly = declaredVideo && !isVideo))
                 }
             }
         } else {
-            val isVideo = media.optBoolean("is_video", false) && media.optString("video_url").isNotBlank()
+            val declaredVideo = media.optBoolean("is_video", false) || media.optString("__typename") in setOf("GraphVideo", "XDTGraphVideo")
+            val isVideo = media.optString("video_url").isNotBlank()
             val displayUrl = bestDisplayUrl(media)
             val mediaUrl = if (isVideo) media.optString("video_url") else displayUrl
             if (mediaUrl.isNotBlank()) {
-                items.add(InstagramMediaItem(url = mediaUrl, isVideo = isVideo, thumbUrl = displayUrl.ifBlank { mediaUrl }))
+                items.add(InstagramMediaItem(url = mediaUrl, isVideo = isVideo, thumbUrl = displayUrl.ifBlank { mediaUrl }, previewOnly = declaredVideo && !isVideo))
             }
         }
         if (items.isEmpty()) return null
@@ -546,7 +560,7 @@ object InstagramExtractor {
 
         return when {
             vidUrl.isNotBlank() -> InstagramMediaItem(url = vidUrl, isVideo = true, thumbUrl = imgUrl.ifBlank { vidUrl })
-            imgUrl.isNotBlank() -> InstagramMediaItem(url = imgUrl, isVideo = false, thumbUrl = imgUrl)
+            imgUrl.isNotBlank() -> InstagramMediaItem(url = imgUrl, isVideo = false, thumbUrl = imgUrl, previewOnly = obj.optInt("media_type") == 2)
             else -> null
         }
     }

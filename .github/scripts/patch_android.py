@@ -74,12 +74,14 @@ def patch_gradle():
         '    implementation("io.github.junkfood02.youtubedl-android:library:0.17.3")\n'
         '    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.17.3")\n'
         '    implementation("com.squareup.okhttp3:okhttp:4.12.0")\n'
+        '    testImplementation("junit:junit:4.13.2")\n'
         '}\n'
         if is_kts
         else '\n\ndependencies {\n'
         '    implementation "io.github.junkfood02.youtubedl-android:library:0.17.3"\n'
         '    implementation "io.github.junkfood02.youtubedl-android:ffmpeg:0.17.3"\n'
         '    implementation "com.squareup.okhttp3:okhttp:4.12.0"\n'
+        '    testImplementation "junit:junit:4.13.2"\n'
         '}\n'
     )
     if "youtubedl-android" not in text:
@@ -100,6 +102,9 @@ def overlay():
     os.makedirs("android/app/src/main/res/values", exist_ok=True)
     shutil.copy("android_custom/MainActivity.kt", "android/app/src/main/kotlin/com/darkmodestudio/mediadrop/MainActivity.kt")
     shutil.copy("android_custom/InstagramExtractor.kt", "android/app/src/main/kotlin/com/darkmodestudio/mediadrop/InstagramExtractor.kt")
+    test_dir = "android/app/src/test/kotlin/com/darkmodestudio/mediadrop"
+    os.makedirs(test_dir, exist_ok=True)
+    shutil.copy("android_custom/test/InstagramMediaContractTest.kt", test_dir)
     shutil.copy("android_custom/InstagramLoginActivity.kt", "android/app/src/main/kotlin/com/darkmodestudio/mediadrop/InstagramLoginActivity.kt")
     shutil.copy("android_custom/AndroidManifest.xml", "android/app/src/main/AndroidManifest.xml")
     shutil.copy("android_custom/file_paths.xml", "android/app/src/main/res/xml/file_paths.xml")

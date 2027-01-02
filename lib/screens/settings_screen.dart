@@ -178,7 +178,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Text('About MediaDrop', style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
                 const SizedBox(height: 6),
                 Text(
-                  'Version 1.3.1 • Powered by Seal/youtubedl-android 0.17.3 (YouTube & video/audio) + Cobalt-inspired Instagram photo, carousel & story/highlight extractor.',
+                  'Version 1.3.2 • Powered by Seal/youtubedl-android 0.17.3 (YouTube & video/audio) + Cobalt-inspired Instagram photo, carousel & story/highlight extractor.',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
                 ),
               ],

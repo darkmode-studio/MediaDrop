@@ -6,6 +6,9 @@ class MediaInfo {
   final String platform;
   final String ext;
   final String url;
+  final bool previewOnly;
+  final bool? hasVideo;
+  final bool? hasPhoto;
 
   const MediaInfo({
     required this.title,
@@ -15,6 +18,9 @@ class MediaInfo {
     required this.platform,
     required this.ext,
     required this.url,
+    this.previewOnly = false,
+    this.hasVideo,
+    this.hasPhoto,
   });
 
   factory MediaInfo.fromMap(Map<dynamic, dynamic> map, String originalUrl) {
@@ -27,6 +33,9 @@ class MediaInfo {
       platform: (map['extractor'] as String?) ?? 'Media',
       ext: (map['ext'] as String?) ?? 'mp4',
       url: originalUrl,
+      previewOnly: map['previewOnly'] == true,
+      hasVideo: map['hasVideo'] is bool ? map['hasVideo'] as bool : null,
+      hasPhoto: map['hasPhoto'] is bool ? map['hasPhoto'] as bool : null,
     );
   }
 

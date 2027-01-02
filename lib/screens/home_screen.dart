@@ -37,7 +37,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       setState(() {
         if (evt.progress >= 0) _progress = evt.progress / 100.0;
         final pct = evt.progress.toStringAsFixed(0);
-        if (evt.line.isNotEmpty && evt.progress <= 0) {
+        if (evt.line.isNotEmpty && !evt.line.startsWith("[") && evt.line.length < 100) {
           _status = evt.line;
         } else {
           _status = evt.etaSeconds > 0
@@ -66,64 +66,80 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _checkShared() async {
+    if (_downloading || _fetching) return;
     final shared = await YtDlpService.getSharedUrl();
     final url = shared != null ? _extractUrl(shared) : null;
-    if (url != null && mounted) {
+    if (url != null && mounted && !_downloading && !_fetching) {
       setState(() {
         _urlCtrl.text = url;
         _preview = null;
         _error = null;
         _lastSaved = null;
+        _progress = 0;
+        _status = '';
+        if (_mode == 'photo' && _platform(url) != 'Instagram') _mode = 'best_mp4';
       });
     }
   }
 
   Future<void> _tryAutoPaste() async {
+    if (_downloading || _fetching) return;
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final url = _extractUrl((data?.text ?? '').trim());
     if (url != null && url != _lastAuto && url != _urlCtrl.text.trim()) {
       _lastAuto = url;
-      if (mounted) {
+      if (mounted && !_downloading && !_fetching) {
         setState(() {
           _urlCtrl.text = url;
           _preview = null;
           _error = null;
           _lastSaved = null;
+          _progress = 0;
+          _status = '';
+          if (_mode == 'photo' && _platform(url) != 'Instagram') _mode = 'best_mp4';
         });
       }
     }
   }
 
   Future<void> _paste() async {
+    if (_downloading || _fetching) return;
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final raw = (data?.text ?? '').trim();
     final url = _extractUrl(raw) ?? raw;
-    if (url.isEmpty) return;
+    if (url.isEmpty || !mounted || _downloading || _fetching) return;
     setState(() {
       _urlCtrl.text = url;
       _error = null;
       _preview = null;
       _lastSaved = null;
+      _progress = 0;
+      _status = '';
+      if (_mode == 'photo' && _platform(url) != 'Instagram') _mode = 'best_mp4';
     });
   }
 
   String? _extractUrl(String s) {
     final raw = RegExp(r'https?://[^\s]+').firstMatch(s)?.group(0);
     if (raw == null) return null;
-    return raw.replaceFirst(RegExp(r"""[\)\].,!?"';:]+$"""), '');
+    final cleaned = raw.replaceFirst(RegExp(r"""[\)\].,!?"';:]+$"""), '');
+    final uri = Uri.tryParse(cleaned);
+    return uri != null && uri.host.isNotEmpty && uri.userInfo.isEmpty ? cleaned : null;
   }
 
   String _platform(String url) {
-    final u = url.toLowerCase();
-    if (u.contains('tiktok')) return 'TikTok';
-    if (u.contains('instagram') || u.contains('instagr.am')) return 'Instagram';
-    if (u.contains('facebook') || u.contains('fb.watch')) return 'Facebook';
-    if (u.contains('youtube') || u.contains('youtu.be')) return 'YouTube';
-    if (u.contains('x.com') || u.contains('twitter.com')) return 'X / Twitter';
+    final host = Uri.tryParse(_extractUrl(url) ?? '')?.host.toLowerCase() ?? '';
+    bool matches(String suffix) => host == suffix || host.endsWith('.$suffix');
+    if (matches('tiktok.com')) return 'TikTok';
+    if (matches('instagram.com') || matches('instagr.am')) return 'Instagram';
+    if (matches('facebook.com') || matches('fb.watch')) return 'Facebook';
+    if (matches('youtube.com') || matches('youtu.be')) return 'YouTube';
+    if (matches('x.com') || matches('twitter.com')) return 'X / Twitter';
     return 'Direct Link';
   }
 
   Future<void> _fetchInfo() async {
+    if (_downloading || _fetching) return;
     final url = _extractUrl(_urlCtrl.text.trim());
     if (url == null) {
       setState(() => _error = 'Please paste a valid http:// or https:// link.');
@@ -134,10 +150,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _fetching = true;
       _error = null;
       _preview = null;
+      _lastSaved = null;
+      _progress = 0;
+      _status = '';
     });
     try {
       final info = await YtDlpService.fetchInfo(url);
-      if (mounted) setState(() => _preview = info);
+      if (mounted) setState(() {
+        _preview = info;
+        if (!info.previewOnly && info.hasVideo == false && info.hasPhoto == true) _mode = 'photo';
+        if (info.hasVideo == true && info.hasPhoto == false && _mode == 'photo') _mode = 'best_mp4';
+      });
     } on PlatformException catch (e) {
       if (mounted) setState(() => _error = e.message ?? e.code);
     } catch (e) {
@@ -148,6 +171,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _download() async {
+    if (_downloading || _fetching) return;
     final url = _extractUrl(_urlCtrl.text.trim());
     if (url == null) {
       setState(() => _error = 'Please paste a valid media link first.');
@@ -163,8 +187,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
     try {
       final out = await YtDlpService.download(url: url, mode: _mode);
+      var historyFailed = false;
       for (final saved in out.files) {
-        await HistoryDb.insert(DownloadRecord(
+        try {
+          await HistoryDb.insert(DownloadRecord(
           title: saved.title.isNotEmpty ? saved.title : (_preview?.title ?? out.title),
           sourceUrl: url,
           filePath: saved.filePath,
@@ -173,10 +199,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           thumbnail: _preview?.thumbnail ?? out.thumbnail,
           fileSizeBytes: saved.fileSizeBytes,
           createdAt: DateTime.now().millisecondsSinceEpoch,
-        ));
+          ));
+        } catch (_) {
+          historyFailed = true;
+        }
       }
-      widget.onDownloadCompleted();
       if (mounted) {
+        widget.onDownloadCompleted();
         final count = out.files.length;
         final folderLabel = (out.hasPhoto && out.hasVideo)
             ? 'Pictures/MediaDrop & Downloads/MediaDrop'
@@ -185,6 +214,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _progress = 1.0;
           _status = count > 1 ? 'Saved $count items to $folderLabel' : 'Saved to $folderLabel';
           _lastSaved = out;
+          if (historyFailed) _status += ' • History could not be updated';
         });
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           behavior: SnackBarBehavior.floating,
@@ -199,9 +229,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ));
       }
     } on PlatformException catch (e) {
-      if (mounted) setState(() => _error = e.message ?? e.code);
+      if (mounted) setState(() {
+        _error = e.message ?? e.code;
+        _progress = 0;
+        _status = '';
+      });
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) setState(() {
+        _error = e.toString();
+        _progress = 0;
+        _status = '';
+      });
     } finally {
       if (mounted) setState(() => _downloading = false);
     }
@@ -215,6 +253,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final border = isDark ? const Color(0xFF2B3445) : const Color(0xFFDCE3F0);
     final urlText = _urlCtrl.text.trim();
     final hasUrl = _extractUrl(urlText) != null;
+    final busy = _downloading || _fetching;
+    final instagram = hasUrl && _platform(urlText) == 'Instagram';
+    final photoOnly = _preview?.previewOnly == false && _preview?.hasVideo == false && _preview?.hasPhoto == true;
+    final videoOnly = _preview?.hasVideo == true && _preview?.hasPhoto == false;
 
     return SafeArea(
       child: ListView(
@@ -241,7 +283,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
                     ),
                     Text(
-                      'Instagram Photos + YouTube Videos',
+                      'Save media you have permission to use',
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
                     ),
                   ],
@@ -254,7 +296,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
-                  'v1.3.1',
+                  'v1.3.2',
                   style: TextStyle(
                     color: cs.onPrimaryContainer,
                     fontSize: 12,
@@ -277,7 +319,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               children: [
                 Row(
                   children: [
-                    Text('Media Link', style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
+                    Text('1. Add a link', style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
                     const Spacer(),
                     if (hasUrl)
                       Container(
@@ -290,14 +332,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 const SizedBox(height: 12),
                 TextField(
                   controller: _urlCtrl,
+                  enabled: !busy,
                   onChanged: (_) => setState(() {
                     _preview = null;
                     _error = null;
                     _lastSaved = null;
+                    _progress = 0;
+                    _status = '';
+                    if (_mode == 'photo' && _platform(_urlCtrl.text) != 'Instagram') _mode = 'best_mp4';
                   }),
                   keyboardType: TextInputType.url,
                   decoration: InputDecoration(
-                    hintText: 'Paste Instagram photo/carousel/reel or YouTube URL',
+                    hintText: 'Paste a media link',
                     filled: true,
                     fillColor: isDark ? const Color(0xFF121721) : const Color(0xFFF4F7FC),
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: border)),
@@ -305,8 +351,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     suffixIcon: urlText.isNotEmpty
                         ? IconButton(
                             icon: const Icon(Icons.close_rounded, size: 20),
-                            onPressed: () => setState(() {
+                            onPressed: busy ? null : () => setState(() {
                               _urlCtrl.clear();
+                              _progress = 0;
+                              _status = '';
                               _preview = null;
                               _error = null;
                               _lastSaved = null;
@@ -316,70 +364,69 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 ),
                 const SizedBox(height: 14),
-                Text('Output Format', style: Theme.of(context).textTheme.labelMedium?.copyWith(color: cs.onSurfaceVariant)),
+                if (_preview != null) ...[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(color: cs.surfaceContainerHighest, borderRadius: BorderRadius.circular(12)),
+                    child: Row(children: [
+                      Icon(_preview!.previewOnly ? Icons.image_outlined : Icons.info_outline, color: cs.primary),
+                      const SizedBox(width: 10),
+                      Expanded(child: Text(_preview!.previewOnly
+                        ? 'Cover available • Video not confirmed'
+                        : 'Media found • ${_preview!.title}', maxLines: 3, overflow: TextOverflow.ellipsis)),
+                    ]),
+                  ),
+                  const SizedBox(height: 14),
+                ],
+                Text('2. Choose what to save', style: Theme.of(context).textTheme.titleSmall),
                 const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    _FormatChip(
-                      label: 'Original MKV',
-                      hint: 'Max res / HDR',
-                      icon: Icons.high_quality_rounded,
-                      selected: _mode == 'best_mkv',
-                      onTap: () => setState(() => _mode = 'best_mkv'),
-                    ),
-                    _FormatChip(
-                      label: 'Best MP4',
-                      hint: 'Compatible',
-                      icon: Icons.hd_rounded,
-                      selected: _mode == 'best_mp4',
-                      onTap: () => setState(() => _mode = 'best_mp4'),
-                    ),
-                    _FormatChip(
-                      label: '720p MP4',
-                      hint: 'Smaller file',
-                      icon: Icons.sd_rounded,
-                      selected: _mode == 'hd_720',
-                      onTap: () => setState(() => _mode = 'hd_720'),
-                    ),
-                    _FormatChip(
-                      label: 'Orig Audio',
-                      hint: 'Opus / M4A',
-                      icon: Icons.graphic_eq_rounded,
-                      selected: _mode == 'audio_orig',
-                      onTap: () => setState(() => _mode = 'audio_orig'),
-                    ),
-                    _FormatChip(
-                      label: 'Audio MP3',
-                      hint: 'Compatible',
-                      icon: Icons.music_note_rounded,
-                      selected: _mode == 'audio_mp3',
-                      onTap: () => setState(() => _mode = 'audio_mp3'),
-                    ),
-                    _FormatChip(
-                      label: 'IG Photos',
-                      hint: 'Images/carousel',
-                      icon: Icons.photo_library_rounded,
+                Wrap(spacing: 8, runSpacing: 8, children: [
+                  ChoiceChip(label: const Text('Video'), avatar: const Icon(Icons.movie_outlined, size: 18),
+                    selected: !_mode.startsWith('audio_') && _mode != 'photo',
+                    onSelected: busy || photoOnly ? null : (_) => setState(() => _mode = 'best_mp4')),
+                  ChoiceChip(label: const Text('Audio'), avatar: const Icon(Icons.graphic_eq, size: 18),
+                    selected: _mode.startsWith('audio_'),
+                    onSelected: busy || photoOnly ? null : (_) => setState(() => _mode = 'audio_orig')),
+                  if (instagram)
+                    ChoiceChip(label: const Text('Photos'), avatar: const Icon(Icons.photo_outlined, size: 18),
                       selected: _mode == 'photo',
-                      onTap: () => setState(() => _mode = 'photo'),
-                    ),
-                  ],
-                ),
+                      onSelected: busy || videoOnly ? null : (_) => setState(() => _mode = 'photo')),
+                ]),
+                const SizedBox(height: 12),
+                if (_mode != 'photo')
+                  DropdownButtonFormField<String>(
+                    key: ValueKey(_mode),
+                    value: _mode,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Output format', border: OutlineInputBorder()),
+                    items: (_mode.startsWith('audio_')
+                      ? const [
+                          DropdownMenuItem(value: 'audio_orig', child: Text('Source audio / M4A')),
+                          DropdownMenuItem(value: 'audio_mp3', child: Text('MP3 • Compatible')),
+                        ]
+                      : const [
+                          DropdownMenuItem(value: 'best_mp4', child: Text('Best available MP4')),
+                          DropdownMenuItem(value: 'hd_720', child: Text('Up to 720p (when available)')),
+                          DropdownMenuItem(value: 'best_mkv', child: Text('Original quality (MKV where supported)')),
+                        ]),
+                    onChanged: busy ? null : (value) { if (value != null) setState(() => _mode = value); },
+                  )
+                else
+                  const Text('Save verified photos; Reel covers are not treated as photos.'),
                 const SizedBox(height: 16),
                 Row(
                   children: [
                     OutlinedButton.icon(
-                      onPressed: (_fetching || _downloading) ? null : _fetchInfo,
+                      onPressed: busy || !hasUrl ? null : _fetchInfo,
                       icon: _fetching
                           ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                           : const Icon(Icons.preview_rounded, size: 18),
-                      label: const Text('Preview'),
+                      label: const Text('Check link'),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: FilledButton.icon(
-                        onPressed: (_downloading || _fetching) ? null : _download,
+                        onPressed: busy || !hasUrl || (_mode == 'photo' && !instagram) ? null : _download,
                         icon: _downloading
                             ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                             : const Icon(Icons.download_rounded, size: 19),
@@ -502,7 +549,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             borderRadius: BorderRadius.circular(999),
                           ),
                           child: Text(
-                            '${_preview!.platform} • ${_preview!.ext.toUpperCase()}',
+                            _preview!.previewOnly ? 'Preview only' : '${_preview!.platform} • ${_preview!.ext.toUpperCase()}',
                             style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w600),
                           ),
                         ),
@@ -557,62 +604,4 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         color: cs.primary.withAlpha(24),
         child: Center(child: Icon(Icons.movie_rounded, color: cs.primary, size: 36)),
       );
-}
-
-class _FormatChip extends StatelessWidget {
-  final String label;
-  final String hint;
-  final IconData icon;
-  final bool selected;
-  final VoidCallback onTap;
-  const _FormatChip({
-    required this.label,
-    required this.hint,
-    required this.icon,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-        decoration: BoxDecoration(
-          color: selected ? cs.primary.withAlpha(28) : (isDark ? const Color(0xFF121721) : const Color(0xFFF4F7FC)),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: selected ? cs.primary : (isDark ? const Color(0xFF2B3445) : const Color(0xFFDCE3F0))),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 17, color: selected ? cs.primary : cs.onSurfaceVariant),
-            const SizedBox(width: 7),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                    color: selected ? cs.primary : cs.onSurface,
-                  ),
-                ),
-                Text(
-                  hint,
-                  style: TextStyle(fontSize: 10.5, color: cs.onSurfaceVariant),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }

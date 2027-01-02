@@ -5,6 +5,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.media.MediaScannerConnection
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -209,7 +212,10 @@ class MainActivity : FlutterActivity() {
                                             "duration" to 0,
                                             "thumbnail" to ig.thumbnail,
                                             "extractor" to "Instagram",
-                                            "ext" to if (first.isVideo) "mp4" else "jpg"
+                                            "ext" to if (first.previewOnly) "preview" else if (first.isVideo) "mp4" else "jpg",
+                                            "previewOnly" to ig.items.all { it.previewOnly },
+                                            "hasVideo" to ig.items.any { it.isVideo && !it.previewOnly },
+                                            "hasPhoto" to ig.items.any { !it.isVideo && !it.previewOnly }
                                         )
                                         mainHandler.post { result.success(payload) }
                                         return@execute
@@ -239,20 +245,22 @@ class MainActivity : FlutterActivity() {
                             var processId: String? = null
                             try {
                                 val isAudioMode = mode == "audio_orig" || mode == "audio_mp3"
+                                val isPhotoMode = mode == "photo"
+                                require(mode in setOf("audio_orig", "audio_mp3", "photo", "best_mp4", "best_mkv", "hd_720")) { "Unsupported output format." }
+                                if (isPhotoMode && !InstagramExtractor.isInstagramUrl(url)) {
+                                    throw IllegalStateException("Photo mode is supported for Instagram posts only.")
+                                }
 
                                 // Direct Instagram extraction for photos, carousels, stories, highlights, Reels, and audio-only from Reels
                                 if (InstagramExtractor.isInstagramUrl(url)) {
                                     emitProgress(5.0, 0L, "Extracting Instagram media...")
-                                    val ig = InstagramExtractor.fetchPost(url)
-                                    if (ig != null && ig.items.isNotEmpty()) {
+                                    val ig = InstagramExtractor.fetchPost(url, wantVideo = !isPhotoMode)
+                                    val targetItems = ig?.items?.filter { !it.previewOnly && it.isVideo != isPhotoMode }.orEmpty()
+                                    if (ig != null && targetItems.isNotEmpty()) {
                                         val igDir = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "ig_${System.currentTimeMillis()}")
                                         igDir.mkdirs()
                                         workDir = igDir
                                         val savedFiles = mutableListOf<HashMap<String, Any?>>()
-                                        val targetItems = if (isAudioMode) ig.items.filter { it.isVideo } else ig.items
-                                        if (isAudioMode && targetItems.isEmpty()) {
-                                            throw IllegalStateException("No video/audio track found in this Instagram post.")
-                                        }
                                         val total = targetItems.size
                                         if (isAudioMode) {
                                             ensureInitialized()
@@ -262,6 +270,8 @@ class MainActivity : FlutterActivity() {
                                             val tempFile = File(igDir, "Instagram_${ig.shortcode}_${idx + 1}.$ext")
                                             emitProgress(((idx) * 100.0) / total, 0L, "Downloading item ${idx + 1}/$total...")
                                             InstagramExtractor.downloadToFile(item.url, tempFile)
+                                            validateMedia(tempFile, if (isPhotoMode) "photo" else "video")
+                                            if (isAudioMode) validateMedia(tempFile, "audio")
 
                                             if (isAudioMode) {
                                                 emitProgress(((idx + 0.5) * 100.0) / total, 0L, "Extracting audio ${idx + 1}/$total...")
@@ -312,6 +322,7 @@ class MainActivity : FlutterActivity() {
                                                     val detail = ffOut.trim().lineSequence().lastOrNull()?.take(180) ?: "exit $exit"
                                                     throw IllegalStateException("Audio extraction failed: $detail")
                                                 }
+                                                validateMedia(audioFile, "audio")
                                                 val exported = exportToPublicMedia(audioFile, isImage = false)
                                                 val audioLabel = if (mode == "audio_mp3") "MP3" else "Audio (M4A)"
                                                 savedFiles.add(
@@ -355,6 +366,9 @@ class MainActivity : FlutterActivity() {
                                             ))
                                         }
                                         return@execute
+                                    }
+                                    if (isPhotoMode || InstagramExtractor.isStoryOrHighlightUrl(url)) {
+                                        throw IllegalStateException("No verified ${if (isPhotoMode) "photo" else "video"} available for this Instagram link. A cover is only a preview.")
                                     }
                                 }
 
@@ -412,11 +426,14 @@ class MainActivity : FlutterActivity() {
                                 YoutubeDL.getInstance().execute(req, processId) { progress, eta, line ->
                                     emitProgress(progress.toDouble(), eta, line ?: "")
                                 }
-                                val out = ytDir.listFiles()
-                                    ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
-                                    ?.maxByOrNull { it.length() }
-                                    ?: throw IllegalStateException("No output media file produced.")
-                                val isImg = out.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp")
+                                val kind = if (isAudioMode) "audio" else "video"
+                                val allowed = if (isAudioMode) setOf("m4a", "mp3", "opus", "ogg", "aac", "flac", "wav", "webm") else setOf("mp4", "mkv", "webm", "mov", "3gp")
+                                val out = ytDir.listFiles().orEmpty()
+                                    .filter { it.isFile && it.length() > 0 && it.extension.lowercase() in allowed }
+                                    .sortedByDescending { it.length() }
+                                    .firstOrNull { runCatching { validateMedia(it, kind); true }.getOrDefault(false) }
+                                    ?: throw IllegalStateException("No verified $kind file was produced. Preview images are not downloads.")
+                                val isImg = false
                                 val saved = exportToPublicMedia(out, isImage = isImg)
                                 val outExt = out.extension.lowercase()
                                 val fmt = when {
@@ -424,8 +441,8 @@ class MainActivity : FlutterActivity() {
                                     mode == "audio_orig" -> "Audio (${outExt.uppercase()})"
                                     mode == "audio_mp3" -> "MP3"
                                     mode == "best_mkv" -> "Original (${outExt.uppercase()})"
-                                    mode == "hd_720" -> "720p MP4"
-                                    else -> "Best MP4"
+                                    mode == "hd_720" -> outExt.uppercase()
+                                    else -> outExt.uppercase()
                                 }
                                 mainHandler.post {
                                     result.success(hashMapOf<String, Any?>(
@@ -437,7 +454,7 @@ class MainActivity : FlutterActivity() {
                                         "thumbnail" to thumbnail,
                                         "format" to fmt,
                                         "hasPhoto" to isImg,
-                                        "hasVideo" to !isImg,
+                                        "hasVideo" to !isAudioMode && !isImg,
                                         "files" to listOf(
                                             hashMapOf(
                                                 "filePath" to saved.absolutePath,
@@ -484,6 +501,34 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    private fun validateMedia(file: File, kind: String) {
+        require(file.isFile && file.length() > 0L) { "No media bytes were received." }
+        if (kind == "photo") {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            require(bounds.outWidth > 0 && bounds.outHeight > 0 && bounds.outMimeType?.startsWith("image/") == true) { "The response is not a valid image." }
+            return
+        }
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.absolutePath)
+            var video = false
+            var audio = false
+            for (i in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/")) video = true
+                if (mime.startsWith("audio/")) audio = true
+            }
+            require(if (kind == "audio") audio else video) {
+                if (kind == "audio") "The retrieved media has no readable audio track." else "The retrieved file has no readable video track."
+            }
+        } catch (e: Exception) {
+            throw IllegalStateException("Unable to verify $kind: ${e.message ?: "Invalid media"}", e)
+        } finally {
+            extractor.release()
+        }
+    }
+
     private fun uniqueFile(dir: File, name: String): File {
         val candidate = File(dir, name)
         if (!candidate.exists()) return candidate
@@ -522,15 +567,17 @@ class MainActivity : FlutterActivity() {
                 put(MediaStore.MediaColumns.RELATIVE_PATH, "$subDir/MediaDrop")
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
-            val uri = resolver.insert(collection, values)
-                ?: throw IllegalStateException("Failed to create MediaStore entry for ${localTarget.name}")
+            val uri = resolver.insert(collection, values) ?: run {
+                localTarget.delete()
+                throw IllegalStateException("Failed to create MediaStore entry for ${localTarget.name}")
+            }
             try {
                 val out = resolver.openOutputStream(uri)
                     ?: throw IllegalStateException("Failed to open MediaStore output stream for ${localTarget.name}")
                 out.use { stream -> FileInputStream(localTarget).use { it.copyTo(stream) } }
                 values.clear()
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+                check(resolver.update(uri, values, null, null) == 1) { "Unable to finalize saved media." }
             } catch (t: Throwable) {
                 runCatching { resolver.delete(uri, null, null) }
                 localTarget.delete()
