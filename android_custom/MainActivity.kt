@@ -495,7 +495,7 @@ class MainActivity : FlutterActivity() {
                                         "thumbnail" to thumbnail,
                                         "format" to fmt,
                                         "hasPhoto" to isImg,
-                                        "hasVideo" to !isAudioMode && !isImg,
+                                        "hasVideo" to (!isAudioMode && !isImg),
                                         "files" to listOf(
                                             hashMapOf(
                                                 "filePath" to saved.absolutePath,
